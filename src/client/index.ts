@@ -5,7 +5,7 @@
  * a compact git-workbench chip. Clicking it opens a right-side drawer with the
  * file list and per-file diff. The data is fetched from the host's
  * `gitWorkbench/stats` Remote method through the generic connection RPC channel;
- * `gitWorkbench/sessionWorktree` reports the session's worktree binding so the
+ * `gitWorkbench/worktreeStatus` reports the session's worktree binding so the
  * chip can badge it and the drawer can switch between bound/main sources;
  * `gitWorkbench/styleGet` and `styleSet` carry the per-project and global drawer
  * styling, which lives on the host rather than in this browser.
@@ -27,11 +27,16 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { createElement } from 'react'
 import { WorkbenchCloseGuards } from './workbench-dock.ts'
+import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
+import type { WorktreeFrame } from '../workbench-change.ts'
+import { watchContribution, WorkbenchEvents, type WatchStream } from './workbench-events.ts'
+import { WorkbenchQuery } from './workbench-query.ts'
 import { DockedWorkbench, WorkbenchTitle, WORKBENCH_TAB } from './DockedWorkbench.tsx'
 import {
   GitWorkbenchPanel,
   type DiscardAnswer, type DiscardPreview, type GitCommit, type GitOpName, type GitOpPayload, type GitOpResult,
   type WorkbenchStats, type SyncStatus, type WorktreeStatus,
+  type WorkbenchProps,
   type BlameAnswer, type FileImage, type FileSides, type SideLayer, type WriteResult,
 } from './GitWorkbenchPanel.tsx'
 import type { StyleEntry, StyleScope, StyleSettings } from './themes.ts'
@@ -60,7 +65,7 @@ import { ActionGlyph } from './IconActionButton.tsx'
 const NS = 'gitworkbench'
 
 /** Required client services: sessions store + slot registry + connection RPC + locale. */
-export const inject = ['sessions', 'slots', 'connection', 'locale', 'conversation']
+export const inject = ['sessions', 'slots', 'connection', 'locale', 'conversation', 'remote']
 
 export function apply(ctx: ClientContext): void {
   // `connection` is a root service; reach it off the root context the apply runs under.
@@ -68,6 +73,10 @@ export function apply(ctx: ClientContext): void {
   const locale = (ctx as unknown as {
     locale: { register: (ns: string, id: string, dict: Record<string, string>) => () => void; bind(ns: string): (key: string) => string }
   }).locale
+  const remote = (ctx as unknown as { remote: {
+    $mount(contribution: TypertRemoteContribution): Promise<() => Promise<void>>
+    $stream(options: { name: string; open(signal: AbortSignal): AsyncIterable<WorktreeFrame>; ended(): Error }): WatchStream
+  } }).remote
 
   // One effect per locale: each register call returns its own disposer, and the
   // runtime rejects re-registering a locale a namespace already has (so a reload
@@ -76,9 +85,38 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => locale.register(NS, 'en', en), 'dsh-ui-gitworkbench: en dictionary')
 
   const annotations = new AnnotationStore()
+  const mounted = remote.$mount(watchContribution)
+  void mounted.catch(() => {})
+  const changes = new WorkbenchEvents(path => remote.$stream({
+    name: 'Git workbench changes',
+    async *open(signal) {
+      await mounted
+      signal.throwIfAborted()
+      const namespace = ctx.get('remote.gitWorkbench') as {
+        followChanges(path: string, signal: AbortSignal): AsyncIterable<WorktreeFrame>
+      }
+      yield* namespace.followChanges(path, signal)
+    },
+    ended: () => new Error('Git workbench change stream ended'),
+  }))
+  const statsQuery = new WorkbenchQuery<WorkbenchStats>()
+  const worktreeQuery = new WorkbenchQuery<WorktreeStatus>()
+  ctx.effect(() => () => {
+    changes.dispose()
+    statsQuery.dispose()
+    worktreeQuery.dispose()
+    void mounted.then(unmount => unmount()).catch(() => {})
+  })
   ctx.effect(() => () => annotations.dispose())
+  const subscribeToChanges: WorkbenchProps['subscribeToChanges'] = (path, listener, baseline) =>
+    changes.subscribe(path, listener, baseline)
+  const reopenChanges = (path: string): void => changes.reopen(path)
   const adapters = () => ({
         annotations,
+        statsQuery,
+        worktreeQuery,
+        subscribeToChanges,
+        reopenChanges,
         referenceBridge: {
           getInput: (sessionId: string): ReferenceInput | null => {
             const services = ctx as unknown as {
@@ -97,12 +135,12 @@ export function apply(ctx: ClientContext): void {
             return result.value
           },
         } satisfies ReferenceBridge,
-        // Bound RPC caller the component invokes on mount + poll. Plain args under SRC.
-        fetchStats: async (worktreePath: string | undefined, signal: AbortSignal): Promise<WorkbenchStats | null> => {
+        // Read the status snapshot on mount and invalidation. Plain args under SRC.
+        fetchStats: async (worktreePath: string | undefined, signal: AbortSignal, fresh: boolean): Promise<WorkbenchStats | null> => {
           const result = await connection.rpc.call(
             '/api',
             'gitWorkbench/stats',
-            worktreePath === undefined ? { args: {} } : { args: { worktreePath } },
+            worktreePath === undefined ? { args: { fresh } } : { args: { worktreePath, fresh } },
             signal,
           ) as { ok: true; value: WorkbenchStats } | { ok: false; error: { message?: string } }
           return result.ok ? result.value : null
@@ -270,30 +308,14 @@ export function apply(ctx: ClientContext): void {
           return result.ok ? result.value : null
         },
         // The session's binding plus EVERY worktree of the surrounding repository.
-        // Polled in step with the stats, so the chip tracks the agent's enter/exit
-        // calls and the drawer's source list tracks worktrees added outside dsh.
-        fetchWorktreeStatus: async (sessionId: string, repoPath: string | undefined, signal: AbortSignal): Promise<WorktreeStatus | null> => {
+        // Refreshed with the stats so the chip follows enter/exit tool calls.
+        fetchWorktreeStatus: async (sessionId: string, repoPath: string | undefined, signal: AbortSignal, fresh: boolean): Promise<WorktreeStatus | null> => {
           const result = await connection.rpc.call(
             '/api',
             'gitWorkbench/worktreeStatus',
-            { args: { sessionId, repoPath: repoPath ?? '' } },
+            { args: { sessionId, repoPath: repoPath ?? '', fresh } },
             signal,
           ) as { ok: true; value: WorktreeStatus } | { ok: false; error: { message?: string } }
-          return result.ok ? result.value : null
-        },
-        // The session's binding and nothing else. This one reads the bindings
-        // JSON and spawns no git, which is what lets the chip keep watching for
-        // an agent's `worktree_enter` with the drawer shut — where the full
-        // status call (rev-parse + worktree list + branch list) would be a git
-        // spawn per session header per tick. A disagreement here is what
-        // triggers one `worktreeStatus` to repaint everything.
-        fetchSessionBinding: async (sessionId: string, signal: AbortSignal): Promise<{ worktreePath: string | null; name: string | null } | null> => {
-          const result = await connection.rpc.call(
-            '/api',
-            'gitWorkbench/sessionWorktree',
-            { args: { sessionId } },
-            signal,
-          ) as { ok: true; value: { worktreePath: string | null; name: string | null } } | { ok: false; error: { message?: string } }
           return result.ok ? result.value : null
         },
         // Drawer styling for this directory: the project's scope and the global
@@ -340,7 +362,7 @@ export function apply(ctx: ClientContext): void {
         },
         // Read-only, and the only reason it is a separate call rather than a
         // field on the file row: the confirmation must state what discarding
-        // this file would do NOW, not what the last poll saw. A row that says
+        // this file would do NOW, based on a fresh read. A row that says
         // "modified" while git has since had the file staged, edited or removed
         // is the difference between "goes back to its committed content" and
         // "leaves the disk and cannot come back" — which is the entire question
@@ -387,7 +409,7 @@ export function apply(ctx: ClientContext): void {
       let target = 'reference' in link ? link.reference : null
       if (!target && 'legacyPath' in link) {
         const absolute = link.legacyPath.replace(/\\/g, '/')
-        const stats = await adapters().fetchStats(absolute.slice(0, absolute.lastIndexOf('/')), controller.signal)
+        const stats = await adapters().fetchStats(absolute.slice(0, absolute.lastIndexOf('/')), controller.signal, false)
         const root = stats?.repoRoot?.replace(/\\/g, '/').replace(/\/$/, '')
         if (!root || !absolute.toLowerCase().startsWith(root.toLowerCase() + '/')) return false
         const path = absolute.slice(root.length + 1)

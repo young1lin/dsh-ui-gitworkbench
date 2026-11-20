@@ -9,7 +9,7 @@
 - Core service: `GitWorkbenchPanel.tsx`（面板状态编排）+ `DiffViews.tsx` / `ChangesFileTree.tsx` / `CommitHistory.tsx` / `WorkbenchControls.tsx`（功能渲染）
 - Core state: 宿主 `~/.dsh/gitworkbench-style.json`（背景/CSS）、localStorage（宽度/主题）
 - Most-changed spots: `GitWorkbenchPanel.tsx`、`GitWorkbenchPanel.module.css`（14 套调色板）
-- High-risk spots: 轮询不得重置 UI 状态（展开/选中）；CSS 栈序与同优先级修饰类（见 Potential Pitfalls）；diff 容量上限截断
+- High-risk spots: 后台刷新保留树的展开和选中状态。CSS 栈序、同优先级修饰类和 diff 容量上限见下文。
 
 ## Business Overview
 会话头的环境卡：分支 + ahead/behind + 增删计数（干净树也显示，仅 `stats.error` 时隐藏）。兼容宿主中打开原生右侧停靠栏，缺少侧栏生命周期能力时打开浮层。停靠栏使用按需导航，浮层保留树与差异分栏，均支持任意两分支对比。
@@ -25,7 +25,8 @@
 ## API Entry Points（客户端 → 宿主 RPC）
 | RPC | 用途 |
 |---|---|
-| `gitWorkbench/stats` | 工作区 vs HEAD 全景（`git diff HEAD` + untracked 合成段） |
+| `gitWorkbench/stats` | 工作区状态、增删计数和分支（`git status --porcelain`、`git diff HEAD --numstat` 和未跟踪文件的行数）。单文件差异由 `fileDiff` 按需加载。 |
+| `gitWorkbench/followChanges` | 工作树、Git 元数据和绑定文件的合并事件流，重连时重新读取当前状态。 |
 | `gitWorkbench/fileDiff` | 单文件按需 diff（tracked: `git diff HEAD --`；untracked: 宿主 readFile 合成） |
 | `gitWorkbench/commits` / `commitStats` / `compareRefs` | 历史翻页（--topo-order，LOG_FORMAT 带 `%an`/`%cn`/`%cI`：行内作者、悬浮卡精确日期（浏览器本地时区））；IDEA 式过滤**下推 git log**（`src/log-filter.ts` 编译 `--author/-i/-E/--grep/--since/--until/pathspec`；**裸 yyyy-mm-dd 展开成 T00:00:00/T23:59:59**——git 对裸日期的时区解析在 Windows 会掉当天提交；语法解析在 `src/client/log-filter-query.ts`，漏斗弹层=**分区页签**（用户 N/日期/路径 N，恒定高度）：作者多选（`authors` RPC，shortlog **跟当前 ref**）+日期预设+**自绘日历**（`calendar.ts` 纯函数网格）+路径目录树**含文件叶子**与扁平搜索（`repoTree` RPC、`searchPaths` 纯函数））——过滤后的页仍是单次连续游走，车道图常驻；ref 选择器支持 `--all` 全部分支（哨兵，宿主/客户端各一份字面量）；git 失败透 `error` 字段（§6.13）；单提交视图 / 两分支对比 |
 | `gitWorkbench/fileImage` | 文件页里的图片预览：stat 卡 4MB（`IMAGE_BYTE_CAP`）→ readFile → `sniffImage` 按**格式规范的魔数**判定 → base64。扩展名从不做判据，只做"值不值得问一次"的提示（`shouldAskForImage`：binary 无条件问；tooLarge 才看名字，因为文本护栏 2MB 比图片上限小）。表里只收**浏览器能在 `<img>` 里画出来的** 8 种（PNG/JPEG/GIF/WebP/BMP/ICO/AVIF/SVG）——TIFF、HEIC 故意不收：认出来也只会承诺一张画不出的图 |
@@ -35,16 +36,15 @@
 ## Core Flow
 ```mermaid
 flowchart LR
-  A[挂载/开抽屉] --> B[poll: 15s 空闲 / 3s agent运行中]
-  B --> C[stats + worktreeStatus 并行]
-  C --> D[FileTree: parseStatus/parseNumstat]
-  C --> E[DiffView: parseRows → attachWordRanges → overlayRanges → highlightFile]
-  F[点文件] --> G[fileDiff RPC 按需 + gen 缓存]
+  A[文件写入、Git 元数据或绑定变更] --> B[宿主共享监听合并通知]
+  B --> C[按工作树共享 Git 查询]
+  C --> D[状态卡、工作台和浏览器标签页更新]
+  B --> E[当前文件命中通知时重新读取差异]
 ```
 
 ## Business Rules
 - **git 一律跑在仓库根，不是会话打开的目录**：抽屉里的 path 全是仓库根相对（porcelain status / `--numstat` 无论在哪运行都这么输出），而 pathspec、`:path`、`hash-object` 参数、`ls-tree` 清单、`join(dir, path)` 全相对运行目录解析——两者只在根相等。带路径的 RPC 先 `rootedDirOf`（`src/repo-root.ts` 的 `rootedDir`，`rev-parse --show-toplevel`，非仓库回落原目录）再跑 git；`stats` 把解析并进并行批次并作为 `repoRoot` 返回（分支切换器的门拿它与 `mainWorktreePath` 比）；`commitStats` 与 `compareRefs` 的成功结果也返回 `repoRoot`，错误形状省略该键。`commitStats` 在缓存探测之后解析根。不缓存解析：子目录里中途 `git init`，下次轮询认新根。守卫：`tests/repo-root.git.test.ts`（git 侧契约）+ `tests/host-rooted-paths.test.ts`（源码扫描布线，已变异测试）（README §6.22）
-- 轮询每次返回**新数组引用**：树展开状态提升到会话级组件，gen 只在手动刷新时 bump（README §6.0c）
+- 读取状态会返回新的文件数组。树展开状态保存在会话级组件，后台刷新沿用当前 gen（README §6.0c）。
 - diff 双上限：整体 `DIFF_CHAR_CAP` 400KB、untracked 合成段 `UNTRACKED_TOTAL_CHAR_CAP` 160KB；单 untracked >1MB 只计数
 - 词级高亮 = 相邻 −/+ 行 token LCS（`attachWordRanges`，>200k 单元格退化整行）；语法色 = Shiki 本地包（`highlight.ts`，语法按需分包）
 - **side-by-side 两列用整文件 pass，不用逐行 re-lex**：每列即整文件（`-U1000000` 单 hunk），`highlightWindow` 的 re-lex 是 unified diff 的重建规则，误用会把块注释无星号续行的散文涂成关键字；两列与编辑器统一 `highlightRange`（左右列缓存键分开）。Shiki 按 `\r?\n` 切分，CRLF 的 CR 不进 token，`runsOf` 把丢掉的尾部补回最后一个 run（一行的 runs 必须拼回该行）。守卫用 AST 提取调用名（`tests/side-pane-syntax.test.ts`，README §6.24）
@@ -54,7 +54,11 @@ flowchart LR
 - **同步条把状态穿在按钮上**：`behind>0` → Pull 染 `--gs-warn` 且计数进按钮；`ahead>0` → Push 染 `--gs-add`；无 upstream → 首推变实心 Publish（accent）；Fetch **永远中性**（只读无新闻可报，`.btnFetch` 变体被测试禁止存在——留一个安静，另两个才读得出是信号）。pull 策略选择器焊在 Pull 上（segmented）：它是 Pull 的参数，不是第三个动作。变体类 `btnAhead/btnBehind/btnPrimary/headerPicker` 只染色绝不声明几何（height/padding/font-size/border-radius/line-height）
 - **快速操作不眨眼**：勾选即 git 调用，`running` 立即置禁用是对的（防第二次调用），但 ~150ms 的 `opacity:.45` 是眨眼不是反馈——凡被 `running` 新禁用的控件必须带 `data-quiet`，由样式表 `[data-quiet]:disabled { opacity: 1 }` 压掉变暗；因自身原因不可用的（如无 upstream 的 Pull）**不** quiet（`quietlyDisabled(running, sustained, noUpstream)`），否则不可用看起来可用、随操作变老再暗又是新闪烁
 - **刷新不得清空它即将替换的数字**：`showsPending(loading, fileCount)`（worktree-view.ts）——loading 且文件数为 0 才显示占位；每个 tick 的普通刷新跑在屏上仍正确的数据上，按原始 loading 标志画占位会把 header 数字换成 `—` 再换回（实测 400ms，恰好读作闪烁）。该规则全文件只住 worktree-view 一处（TSX 里禁止再写 `loading && files.length === 0`）
-- **关着的芯片在 turn 结束时刷新 stats**：`turnSettled(prev, next)`（worktree-view.ts，仅 `prev === true && next !== true`）——`running` 由 sessions store 实时镜像，turn 边界即 agent 副作用落定时刻；该沿触发一次 `fetchStats` 受卫写入（`statsPathRef` 守卫、不 bump gen、不翻 statsLoading——后台刷新不得重置树展开/闪占位）。↑↓ 随 stats 载荷一起回来，所以 agent 提交完芯片的 ahead 也对上。空闲的关芯片仍是挂载快照（编辑器等外部改动不跟，开抽屉即新）；turn 进行中不刷（若嫌滞后，升级路径是订阅 live `updatedAt` 做 trailing debounce）。与 binding 探针同住 worktree-view：一个管「在哪个 worktree」，一个管「数字是多少」。探针：`scripts/verify_turn_refresh.py`（安静会话 + scratch worktree + 一次真实 turn，断言关芯片 3s 内不刷、turn 结束后自绘 +3 −0）
+- 会话头与原生侧栏通过 `useSyncExternalStore` 读取 `WorkbenchQuery` 中的快照。文件统计按规范化后的工作树路径共享，会话绑定和工作树列表按会话与 cwd 共享。并发读取合并，Git 操作结束即发起新一轮读取并取消过期请求。最后一个订阅释放时销毁对应结果与请求。侧栏固定在其他工作树时，状态卡仍随会话绑定。
+- 会话头与可见侧栏通过 `WorkbenchEvents` 共用工作树的 dsh 流。宿主按实际路径复用原生文件监听，监听工作树、Git 索引和引用、工作树登记及绑定文件。断线重连或监听恢复触发整树核对。显式刷新和 Git 写操作回包可以直接读取。
+- `WorkbenchReads` 在宿主跨标签页合并查询，限制并行 Git 读取。单工作树自动统计至少相隔 1 秒，每次完成后还留出上次读的耗时，期间保留一次补查。明确命中已知文件的通知可以按路径核对，路径不明、重命名或索引变更时核对整树。当前 diff 可独立刷新，同样的增删行数也会重读文件。
+- 点击会话头入口、展开仓库菜单、重新显示保留的侧栏标签或回到浏览器窗口时补读状态。同步菜单的 ahead 和 behind 来自同一个工作树统计快照。
+- 停靠栏的 `.dockSource` 先给视图、刷新和更多按钮预留位置，分支按钮的上限同时受选择器宽度和 420px 限制。悬停分支按钮可查看完整分支名和工作树路径。
 - **长名省略只让出头部**：`.elide/.elideHead/.elideTail` 两段式——叶段区分兄弟、必须存活；`flex` 收缩权重 head > tail（无斜杠的超长名仍能收缩而非撑破行）；禁止 `direction: rtl`（一个声明截左边，但会重排 Windows 路径的反斜杠）；分支名截断交给 CSS，`branch.slice(`/手补 `…` 被测试禁止（原 `shortBranch` 在 JS 里砍 21 字符：无视可用宽度，且砍掉的正是说清是哪个分支的尾部）
 - 用户 CSS 抓手是 `data-gs-part` 稳定属性（CSS Modules 哈希类名外部选不中）
 - **统一 diff（历史 / 对比）自带查找**（`diff-find.ts` 纯规则 + `use-diff-find.ts` 布线 + `DiffFindBar.tsx`）：Files 与**武装后**的 Changes 查找面板来自 CodeMirror——并排的那块经 `panels({ topContainer })` 挂进 `SideFindSeat`（`DiffFindBar.tsx`，`.sideScroll` 上方、只压工作树列，右侧让出滚动条槽），只搜缓冲区；**未武装**的并排与 unified pane 共用同一条 `DiffFindBar`，`findInSides` 两列先左后右，浏览器自带 Ctrl+F 搜不到未渲染的行。规则与 `search-count.ts` 同源——字面量、不分大小写、`MATCH_CAP` 5000 封顶且 `capped` 只在真有更多时为真；扫描**不在按键路径**（停顿 180ms 后走一遍），命中偏移保留（Enter / Shift+Enter 是索引步进、绕回），新查询落点是视口首行之后的第一个命中（`nearestHit`）；命中着色按**可视行**算（`rowHitRanges`，代价是视口的），`overlayHits` 在 `overlayRanges` 之上再切一层、保留颜色与词级标记。Ctrl/Cmd+F 挂在 `.diffWrap` 的 React `onKeyDown`（焦点在窗格内时生效），Esc 关闭并把焦点还给滚动容器（F7 仍可用）；`renderUnifiedCode`/`unifiedRowClass` 与 hit 类名住 `diff-cells.tsx`（`panel-modules.test.ts` 的 1100 行上限）
@@ -83,7 +87,7 @@ flowchart LR
 - Playwright 对此 UI：禁 `networkidle`（长连 WebSocket）；哈希类名用 `[class*=local]`；无头默认英文词典（zh/en 双匹配）
 - 客户端 `@deepseek-ai/*` 必须 `import type`（bundle 纯度门）
 - **CRLF「不显示」是渲染问题，不是过滤**：CHANGES 树逐字来自 `git status`（不过滤行尾），CRLF 文件一定在列表里；「看不见」的是 CR 字节本身——HTML 文本节点里 CR 零宽，行尾改写在视觉上等于没发生（实测：LF→CRLF 整文件改写，3 行 change 行左右两侧文本逐字节相同）。修法是把字节画出来（`cr-mark.ts`），**不是**剥掉它——剥掉会毁掉 patch 往返，且 `core.autocrlf=true` 的检出里 git 的 diff 本来就干净，剥行尾救不了那种「diff 干净但磁盘是 CRLF」的编辑拒绝
-- `commitStats` 才缓存（hash 寻址不可变）；`stats` 绝不缓存（工作区随时变）
+- `commitStats` 可按不可变 hash 缓存。工作区 `stats` 只持有订阅期间最新的显示结果，每次刷新都向宿主重新读取。
 
 ## Related Docs
 [文件路径与会话输入接口](conversation-integration.md)（Session 输入动作、结构化引用、worktree 路径与菜单版本差异）

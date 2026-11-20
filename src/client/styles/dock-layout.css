@@ -1,7 +1,7 @@
 /* Native tabs own their window chrome. These rules depend on pane width. */
 .docked .header { flex-wrap: nowrap; gap: 6px; padding: 6px 8px; }
 .dockSource { display: flex; min-width: 0; flex: 1 1 0; }
-.dockSource > * { max-width: 100%; }
+.dockSource > .refPicker { min-width: 0; max-width: 100%; }
 .workbenchTools { display: flex; align-items: center; gap: 3px; flex: none; }
 .workbenchMore { position: relative; flex: none; }
 .dockSettings { position: absolute; top: 100%; right: 0; z-index: 32; }

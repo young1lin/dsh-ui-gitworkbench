@@ -136,7 +136,13 @@ describe('path-carrying RPCs run at the repository root', () => {
     const stats = methods.find(method => method.name === 'stats')
     expect(stats, 'stats method not found').toBeDefined()
     expect(stats!.body, 'stats must resolve rootedDirOf in its parallel batch').toContain('rootedDirOf')
-    expect(stats!.body, 'stats must measure untracked files at the root').toContain('measureUntracked(root,')
+    const route = (body: string, source: string): boolean =>
+      body.includes('this.readWorktreeStats(root,')
+      && source.includes('this.fillUntracked(root, files, signal)')
+      && source.includes('measureUntracked(root, file.path,')
+    expect(route(stats!.body, stripped)).toBe(true)
+    expect(route(stats!.body.replace('readWorktreeStats(root,', 'readWorktreeStats(cwd,'), stripped)).toBe(false)
+    expect(route(stats!.body, stripped.replace('measureUntracked(root, file.path,', 'measureUntracked(cwd, file.path,'))).toBe(false)
   })
 })
 

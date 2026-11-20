@@ -148,7 +148,7 @@ export function Elided({ text, className, title }: {
  * A single worktree is a passive chip unless the caller supplies repository
  * details. Docked chrome supplies those details even without other worktrees.
  */
-export function SourceChip({ t, worktrees, boundPath, sessionPath, statsPath, fallbackBranch, onSwitch, details }: {
+interface SourceChipProps {
   details?: ReactNode
   t: Translate
   worktrees: readonly WorktreeEntry[]
@@ -157,24 +157,23 @@ export function SourceChip({ t, worktrees, boundPath, sessionPath, statsPath, fa
   statsPath: string | undefined
   /** What to name when the worktree list does not cover the active path — the
    *  branch the stats themselves report. */
-  fallbackBranch: string
+  branch: string
+  onOpen: () => void
   onSwitch: (next: string) => void
-}): ReactNode {
+}
+
+export function SourceChip(props: SourceChipProps): ReactNode {
+  const { t, worktrees, branch, details } = props
   if (worktrees.length < 2 && !details) {
+    const label = branchLabel(branch, t('noBranch'))
     return (
       <span className={css.headerBranch}>
         <WorktreeGlyph />
-        <Elided text={branchLabel(fallbackBranch, t('noBranch'))} className={css.refValue} />
+        <Elided text={label} className={css.refValue} title={label} />
       </span>
     )
   }
-  return (
-    <WorktreePicker
-      t={t} worktrees={worktrees} boundPath={boundPath}
-      sessionPath={sessionPath} statsPath={statsPath}
-      fallbackBranch={fallbackBranch} onSwitch={onSwitch} details={details}
-    />
-  )
+  return <WorktreePicker {...props} />
 }
 
 /**
@@ -192,16 +191,7 @@ export function SourceChip({ t, worktrees, boundPath, sessionPath, statsPath, fa
  * was repeating the name anyway. The full path stays one hover away on `title`,
  * and the header spells it out the moment a row is picked.
  */
-function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, fallbackBranch, onSwitch, details }: {
-  details?: ReactNode
-  t: Translate
-  worktrees: readonly WorktreeEntry[]
-  boundPath: string | null
-  sessionPath: string | undefined
-  statsPath: string | undefined
-  fallbackBranch: string
-  onSwitch: (next: string) => void
-}): ReactNode {
+function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, branch, onOpen, onSwitch, details }: SourceChipProps): ReactNode {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const rootRef = useDismissable(open, setOpen)
@@ -211,6 +201,8 @@ function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, fallb
     entry.branch.toLowerCase().includes(needle) || entry.path.toLowerCase().includes(needle))
   const first = matched[0]
   const current = worktrees.find(entry => samePath(entry.path, statsPath))
+  const label = branchLabel(branch, t('noBranch'))
+  const path = current?.path ?? statsPath
 
   const choose = (entry: WorktreeEntry): void => {
     onSwitch(entry.path)
@@ -225,11 +217,14 @@ function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, fallb
         className={`${css.refButton} ${css.headerPicker}`}
         aria-expanded={open}
         aria-label={t(details ? 'repositoryMenu' : 'sourceLabel')}
-        title={current?.path ?? statsPath}
-        onClick={() => setOpen(isOpen => !isOpen)}
+        title={path ? `${label}\n${path}` : label}
+        onClick={() => {
+          setOpen(!open)
+          if (!open) onOpen()
+        }}
       >
         <WorktreeGlyph />
-        <Elided text={branchLabel(current?.branch ?? fallbackBranch, t('noBranch'))} className={css.refValue} />
+        <Elided text={label} className={css.refValue} />
         <span className={css.refCaret}>▾</span>
       </button>
       {open ? (

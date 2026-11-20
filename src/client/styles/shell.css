@@ -227,11 +227,8 @@
    at the FOOT of this file, so a bare `.headerPicker` up here loses every
    property they both set to source order, and the chip came out grey. */
 .refButton.headerPicker {
-  /* The drawer's subject, in a row with 1400px to spare — the 260px the small
-     pickers share clipped `feature/nested/deep/scheduler` at a point where the
-     name needed 205. Still capped, so one absurd branch cannot push the totals
-     off the row. */
-  max-width: 420px;
+  /* The source label can use a wider row, up to the width of its picker. */
+  max-width: min(100%, 420px);
   border-color: var(--gs-accent-border);
   background: var(--gs-accent-bg);
   color: var(--gs-accent);

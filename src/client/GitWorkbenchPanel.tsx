@@ -47,7 +47,7 @@
  * All copy resolves through the app's locale runtime (`t`), so the panel follows
  * the user's language preference.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import {
@@ -100,7 +100,7 @@ import {
   nextAction, nextBatch, pathsFor, settledTicks, withPendingTicks,
   type Tick, type TickAction,
 } from './stage-tree.ts'
-import { bindingChanged, branchOfWorktree, pathKey, probesClosedBinding, rootOfWorktree, samePath, sessionTree, showsPending, turnSettled, viewedPath } from './worktree-view.ts'
+import { branchOfWorktree, pathKey, rootOfWorktree, samePath, sessionTree, showsPending, viewedPath } from './worktree-view.ts'
 import css from './GitWorkbenchPanel.module.css'
 
 export type * from './git-workbench-types.ts'
@@ -112,16 +112,23 @@ import type {
 } from './git-workbench-types.ts'
 
 import type { DockPresentation } from './workbench-dock.ts'
+import type { RefreshMode, WorkbenchQuery } from './workbench-query.ts'
+import type { WorktreeFrame } from '../workbench-change.ts'
+import { affectsFile } from './worktree-view.ts'
 
 export type WorkbenchProps = PropsRuntime<'conversation.session.header.actions'> & {
   readonly annotations?: AnnotationStore
+  readonly statsQuery: WorkbenchQuery<WorkbenchStats>
+  readonly worktreeQuery: WorkbenchQuery<WorktreeStatus>
+  readonly subscribeToChanges: (path: string, listener: (frame: WorktreeFrame) => void, baseline?: boolean) => () => void
+  readonly reopenChanges: (path: string) => void
   readonly referencePreview?: ReferencePreviewState
   readonly dock?: DockPresentation
   readonly openDock?: (sessionId: string) => boolean
   readonly inputActions?: DraftActions
   readonly referenceBridge: ReferenceBridge
   readonly t: Translate
-  readonly fetchStats: (worktreePath: string | undefined, signal: AbortSignal) => Promise<WorkbenchStats | null>
+  readonly fetchStats: (worktreePath: string | undefined, signal: AbortSignal, fresh: boolean) => Promise<WorkbenchStats | null>
   readonly fetchFileDiff: (worktreePath: string | undefined, path: string, commit: string | undefined, range: { base: string; head: string } | undefined, signal: AbortSignal) => Promise<string>
   /** One layer of one file for the side-by-side diff pane. */
   readonly fetchFileSides: (worktreePath: string | undefined, path: string, layer: SideLayer, signal: AbortSignal) => Promise<FileSides | null>
@@ -136,9 +143,7 @@ export type WorkbenchProps = PropsRuntime<'conversation.session.header.actions'>
    *  does. Same null contract. */
   readonly fetchRevImage: (worktreePath: string | undefined, rev: string, path: string, signal: AbortSignal) => Promise<FileImage | null>
   /** Where the symbol at a zero-based protocol position is defined. */
-  readonly fetchWorktreeStatus: (sessionId: string, repoPath: string | undefined, signal: AbortSignal) => Promise<WorktreeStatus | null>
-  /** Binding only, no git — the probe the shut chip can afford to poll. */
-  readonly fetchSessionBinding: (sessionId: string, signal: AbortSignal) => Promise<{ worktreePath: string | null; name: string | null } | null>
+  readonly fetchWorktreeStatus: (sessionId: string, repoPath: string | undefined, signal: AbortSignal, fresh: boolean) => Promise<WorktreeStatus | null>
   readonly fetchCommitStats: (worktreePath: string | undefined, hash: string, signal: AbortSignal) => Promise<WorkbenchStats | null>
   readonly fetchCommits: (worktreePath: string | undefined, ref: string, skip: number, limit: number, filter: LogFilter, signal: AbortSignal) => Promise<{ commits: GitCommit[]; hasMore: boolean; error?: string } | null>
   /** Author roster for the filter popup's user picker, busiest first — for the
@@ -157,7 +162,7 @@ export type WorkbenchProps = PropsRuntime<'conversation.session.header.actions'>
   readonly fetchSync: (worktreePath: string | undefined, signal: AbortSignal) => Promise<SyncStatus | null>
   readonly runGitOp: (op: GitOpName, worktreePath: string | undefined, payload: GitOpPayload, signal: AbortSignal) => Promise<GitOpResult>
   /** What rolling this file back WOULD do, read fresh so the confirmation
-   *  states the real consequence rather than one derived from a polled row. */
+   *  states the consequence based on the current file state. */
   readonly fetchDiscardPlan: (worktreePath: string | undefined, path: string, signal: AbortSignal) => Promise<DiscardAnswer>
 }
 
@@ -342,11 +347,6 @@ const EMPTY_TICKS: ReadonlyMap<string, TickAction> = new Map()
  *  released the git lock. Short: ticks are clicks someone is watching. */
 const TICK_RETRY_MS = 25
 
-/** How often the shut chip re-reads the session's binding while the agent is
- *  running. Matched to the open drawer's busy rate — the probe is a JSON read
- *  with no git behind it, so the cost that set the 15s idle rate is absent. */
-const BINDING_PROBE_MS = 3_000
-
 /**
  * Pick the ref a comparison starts from.
  *
@@ -364,17 +364,21 @@ function defaultBase(branches: readonly string[], head: string): string {
   return branches.find(branch => branch !== head) ?? ''
 }
 
-export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDock, sessionId, useSessions, inputActions, referenceBridge, t, fetchStats, fetchFileDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, fetchWorktreeStatus, fetchSessionBinding, fetchCommitStats, fetchCommits, fetchAuthors, fetchRepoTree, fetchIgnoredDir, fetchCompare, fetchStyle, saveStyle, fetchSync, runGitOp, fetchDiscardPlan }: WorkbenchProps) {
+function useWorkbenchQuery<T>(query: WorkbenchQuery<T>, key: string, read: (signal: AbortSignal, fresh: boolean) => Promise<T | null>) {
+  const subscribe = useCallback((listener: () => void) => query.subscribe(key, listener), [query, key])
+  const getSnapshot = useCallback(() => query.getSnapshot(key), [query, key])
+  const refresh = useCallback((mode?: RefreshMode) => {
+    void query.refresh(key, signal => read(signal, mode === 'replace'), mode)
+  }, [query, key, read])
+  return [useSyncExternalStore(subscribe, getSnapshot), refresh] as const
+}
+
+export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQuery, worktreeQuery, subscribeToChanges, reopenChanges, openDock, sessionId, useSessions, inputActions, referenceBridge, t, fetchStats, fetchFileDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, fetchWorktreeStatus, fetchCommitStats, fetchCommits, fetchAuthors, fetchRepoTree, fetchIgnoredDir, fetchCompare, fetchStyle, saveStyle, fetchSync, runGitOp, fetchDiscardPlan }: WorkbenchProps) {
   const worktreePath = useSessions((state: { byId?: Record<string, { cwd?: string } | undefined> }) =>
     state?.byId?.[sessionId]?.cwd) as string | undefined
-  /** Whether the session's agent has a turn in flight — the store mirrors it
-   *  live, so it is the signal for polling faster while there is something to
-   *  watch (the agent may be staging, committing, or entering worktrees). */
-  const agentRunning = useSessions((state: { byId?: Record<string, { running?: boolean } | undefined> }) =>
-    state?.byId?.[sessionId]?.running) as boolean | undefined
 
-  const [stats, setStats] = useState<WorkbenchStats | null>(null)
   const [floatingOpen, setOpen] = useState(false)
+  const docked = dock !== undefined
   const open = dock ? dock.visible : floatingOpen
   // The highlighter's engine is a wasm module that instantiates off-thread;
   // started as the drawer opens, it is ready long before the first click on a
@@ -384,9 +388,10 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
   /** Generation counter — bumped on drawer open, manual refresh and source switch:
    *  the events after which working-tree content can genuinely differ. Tab and
    *  commit selection do NOT bump it (they change which view is shown, not the
-   *  working tree), and background polls never touch it. */
+   *  working tree), and background refreshes preserve it. */
   const [gen, setGen] = useState(0)
-  /** Tree expansion state, session-lifetime: survives polls, source switches and drawer close/reopen. */
+  const [refGen, setRefGen] = useState(0)
+  /** Tree expansion state survives refreshes, source switches and drawer close/reopen. */
   const [collapsed, setCollapsed] = useState<Set<string> | undefined>(undefined)
   // The Files tab's place and its last file list, ONE PER WORKTREE. Held here
   // rather than in the browser because the browser unmounts whenever another
@@ -423,8 +428,6 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
   // the search box both move the place, and localStorage writes synchronously.
   const settledPlaces = useIdleValue(filesPlaces, PLACES_WRITE_MS)
   useEffect(() => { writeStored(STORE_FILES, encodePlaces(settledPlaces)) }, [settledPlaces])
-  /** Binding + the repository's worktrees, null until the first successful fetch. */
-  const [wtStatus, setWtStatus] = useState<WorktreeStatus | null>(null)
   /** Worktree the drawer reads, by absolute path. null = follow the session's own
    *  (the bound worktree when one exists, else the session cwd); reset on open. */
   const [sourcePath, setSourcePath] = useState<string | null>(null)
@@ -546,6 +549,10 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
   const [commitDraft, setCommitDraft] = useState('')
   const [commitAmend, setCommitAmend] = useState(false)
 
+  const worktreesKey = JSON.stringify([sessionId, pathKey(worktreePath)])
+  const readWorktrees = useCallback((signal: AbortSignal, fresh: boolean) =>
+    fetchWorktreeStatus(sessionId, worktreePath, signal, fresh), [fetchWorktreeStatus, sessionId, worktreePath])
+  const [wtStatus, refreshWorktrees] = useWorkbenchQuery(worktreeQuery, worktreesKey, readWorktrees)
   const binding = wtStatus?.binding ?? null
   const worktrees = wtStatus?.worktrees ?? []
   const branches = wtStatus?.branches ?? []
@@ -563,145 +570,51 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
    *  drawer is open — see {@link viewedPath} for why that is a rule and not a
    *  reset in the close handler. */
   const statsPath = viewedPath(open || dock !== undefined, sourcePath, sessionPath)
-  /** The latest `statsPath`, readable by a response that started under an older
-   *  one. The 15s poll's in-flight fetch survives a source switch (clearing the
-   *  interval does not abort it), and without this check it would repaint the
-   *  tree with the worktree the user just left. */
-  const statsPathRef = useRef(statsPath)
-  statsPathRef.current = statsPath
-  /** Whether the KEYED stats fetch (source switch, refresh, open) is in flight.
-   *  The tree must say "loading", not render the empty placeholder as "no
-   *  changes" — those are different sentences and the wrong one reads as data. */
-  const [statsLoading, setStatsLoading] = useState(true)
+  const statsKey = statsPath === undefined ? `session:${sessionId}` : `worktree:${pathKey(statsPath)}`
+  const readStats = useCallback((signal: AbortSignal, fresh: boolean) => fetchStats(statsPath, signal, fresh), [fetchStats, statsPath])
+  const [statsSnapshot, refreshStats] = useWorkbenchQuery(statsQuery, statsKey, readStats)
+  const stats = statsSnapshot ?? {
+    ...EMPTY_STATS,
+    worktreePath: statsPath ?? '',
+    branch: branchOfWorktree(statsPath, worktrees),
+    repoRoot: rootOfWorktree(statsPath, worktrees),
+  }
 
-  // Binding and worktree list keep up with the agent's enter/exit and with
-  // worktrees created outside dsh: mount + every drawer open/close.
+  const canRefresh = !docked || open
+
   useEffect(() => {
-    const ctrl = new AbortController()
-    fetchWorktreeStatus(sessionId, worktreePath, ctrl.signal)
-      .then(value => { if (value !== null) setWtStatus(value) })
-      .catch(() => {})
-    return () => ctrl.abort()
-  }, [sessionId, worktreePath, fetchWorktreeStatus, open])
-
-  /** The binding on screen, readable by a probe loop that outlives its render.
-   *  The full status arrives on a timer, so a loop that closed over one would
-   *  keep comparing the probe against whatever was true when it started. */
-  const wtStatusRef = useRef(wtStatus)
-  wtStatusRef.current = wtStatus
-
-  /**
-   * Keep the SHUT chip's binding honest while the agent works.
-   *
-   * The effect above is the only thing that reads the binding, and none of its
-   * deps move when `worktree_enter` runs: dsh's `session.header.cwd` is
-   * immutable, so the sessions store says nothing, and the 3-15s poll below
-   * starts at `if (!open) return`. The chip therefore sat on `main` after the
-   * agent had entered a worktree until someone opened the drawer — the one act
-   * that flips `open` — which is exactly the wrong thing for an indicator to do.
-   *
-   * What runs here is a probe, not a fetch: `sessionWorktree` reads the bindings
-   * JSON and spawns no git, so the quiet case costs one file read. Only when it
-   * disagrees with the chip does one full `worktreeStatus` follow, and that one
-   * brings the worktree list and branches the badge and picker need.
-   *
-   * The window is narrow by construction ({@link probesClosedBinding}): a
-   * binding moves only inside a turn, and this panel is mounted in every session
-   * header, so an idle session opens no timer at all. The unconditional probe on
-   * entry is the backstop for a turn shorter than one interval — the deps carry
-   * `agentRunning`, so the end of every turn re-runs this and asks once.
-   */
-  useEffect(() => {
-    if (open) return
-    let alive = true
-    const probe = (): void => {
-      // Nothing to disagree with until the first full status has landed; the
-      // mount fetch above is still in flight and will answer this itself.
-      if (wtStatusRef.current === null) return
-      const ctrl = new AbortController()
-      fetchSessionBinding(sessionId, ctrl.signal)
-        .then(value => {
-          if (!alive || value === null) return
-          if (!bindingChanged(value, wtStatusRef.current?.binding ?? null)) return
-          const full = new AbortController()
-          fetchWorktreeStatus(sessionId, worktreePath, full.signal)
-            .then(status => { if (alive && status !== null) setWtStatus(status) })
-            .catch(() => {})
-        })
-        .catch(() => {})
+    if (!canRefresh) return
+    const invalidate = (frame: WorktreeFrame): void => {
+      if (frame.type !== 'bindings') refreshStats('queue')
+      if (frame.type === 'bindings' || frame.type !== 'change' || frame.change.metadata) refreshWorktrees('queue')
+      if (frame.type === 'ready' || (frame.type === 'change' && frame.change.metadata)) setRefGen(value => value + 1)
     }
-    probe()
-    if (!probesClosedBinding(open, agentRunning)) return () => { alive = false }
-    const id = setInterval(probe, BINDING_PROBE_MS)
-    return () => { alive = false; clearInterval(id) }
-  }, [open, agentRunning, sessionId, worktreePath, fetchSessionBinding, fetchWorktreeStatus])
+    const onFocus = (): void => {
+      if (statsPath !== undefined) reopenChanges(statsPath)
+      refreshStats('queue')
+      refreshWorktrees('queue')
+    }
+    const unsubscribe = statsPath === undefined ? undefined : subscribeToChanges(statsPath, invalidate)
+    if (unsubscribe === undefined) { refreshStats(); refreshWorktrees() }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      unsubscribe?.()
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [canRefresh, statsPath, subscribeToChanges, reopenChanges, refreshStats, refreshWorktrees])
 
-  /** The agent's `running` on the previous render. The flag itself says
-   *  whether a turn is in flight; only the EDGE of it says the turn has
-   *  ended, and the edge is what the effect below keys on. */
-  const wasRunningRef = useRef<boolean | undefined>(undefined)
-
-  /**
-   * Refresh the SHUT chip's stats when a turn ends.
-   *
-   * The keyed fetch below runs on mount, on source switches and on gen bumps,
-   * and the 3-15s poll starts at `if (!open) return` — so while the drawer was
-   * shut, an agent that wrote files all turn left the header counting the tree
-   * as it stood before the turn. Opening the drawer was the only thing that
-   * refreshed it, and an indicator you must open to read is not an indicator.
-   *
-   * `running` is mirrored live by the sessions store, and a turn boundary is
-   * when agent-caused side effects have settled ({@link turnSettled}), so one
-   * fetch per turn buys the chip the numbers the turn just made true — ahead
-   * counts included, which ride along in the same payload. The write follows
-   * the poll's discipline exactly: guarded on the source so a retired worktree
-   * cannot repaint the tree, touching neither `gen` (which would reset tree
-   * expansion) nor `statsLoading` (which would swap the header totals for a
-   * `—` while a good answer is still on screen).
-   *
-   * An open drawer skips it — the poll is running there and the open itself
-   * bumped gen. Like the probe's full refetch above, the fetch is left to land
-   * guarded rather than aborted: a cleanup fired for an unrelated dep (the
-   * drawer opening mid-flight) must not cancel the only fetch this turn gets.
-   */
+  // Remote and upstream metadata for the operation menu. Counts come from stats.
+  const branch = statsSnapshot?.branch
   useEffect(() => {
-    const settled = turnSettled(wasRunningRef.current, agentRunning)
-    wasRunningRef.current = agentRunning
-    if (!settled || open) return
-    fetchStats(statsPath, new AbortController().signal)
-      .then(value => { if (value !== null && statsPathRef.current === statsPath) setStats(value) })
-      .catch(() => {})
-  }, [agentRunning, open, statsPath, fetchStats])
-
-  // Stats for the active source: on mount, on source change and on gen bumps
-  // (manual refresh / source switch). Cleanup aborts a superseded in-flight fetch.
-  useEffect(() => {
+    if (!open || branch === undefined) return
     const ctrl = new AbortController()
-    let alive = true
-    setStatsLoading(true)
-    fetchStats(statsPath, ctrl.signal)
-      .then(value => {
-        if (!alive) return
-        setStatsLoading(false)
-        if (value !== null && statsPathRef.current === statsPath) setStats(value)
-      })
-      .catch(() => { if (alive) setStatsLoading(false) })
-    return () => { alive = false; ctrl.abort() }
-  }, [statsPath, fetchStats, gen])
-
-  // Divergence from the upstream, refetched with the stats. Cheap (two git
-  // reads, no diff), and it has to move in step with the file list: committing
-  // changes both, and a stale ahead count beside a fresh tree is worse than none.
-  useEffect(() => {
-    if (!open) return
-    const ctrl = new AbortController()
-    fetchSync(statsPath, ctrl.signal).then(value => { if (value !== null) setSync(value) }).catch(() => {})
+    fetchSync(statsPath, ctrl.signal).then(value => { if (value !== null && !ctrl.signal.aborted) setSync(value) }).catch(() => {})
     return () => ctrl.abort()
-  }, [statsPath, fetchSync, gen, open])
+  }, [statsPath, fetchSync, gen, refGen, open, branch])
 
   // Styling follows the source, since the project scope is keyed by repository:
   // switching to a worktree of another repo must bring that repo's background.
-  // Not polled — nothing else writes this file while the drawer is open.
+  // Reload when the source changes or the drawer opens.
   useEffect(() => {
     const ctrl = new AbortController()
     fetchStyle(statsPath, ctrl.signal).then(value => { if (value !== null) setStyle(value) }).catch(() => {})
@@ -728,53 +641,12 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
     element.textContent = customCss
   }, [customCss])
 
-  // Background poll. A working tree changes under the plugin's feet — an editor
-  // saves, a build writes, another shell commits — and none of that reaches the
-  // session log, so it cannot be pushed and freshness is bought with polling.
-  // (dsh does offer a push channel, `ctx.sessionProjections`, but a projection
-  // is a fold over committed session events, which is a different question from
-  // "what does `git status` say".) Two rates: while the session's agent is
-  // running it may stage, commit or enter worktrees at any moment, and a drawer
-  // that claims to show the working tree should keep up with it; idle, 15s is
-  // plenty. The stats write is guarded so an in-flight response from a retired
-  // source can never repaint the tree.
-  const pollMs = agentRunning === true ? 3_000 : 15_000
-  useEffect(() => {
-    if (!open) return
-    const id = setInterval(() => {
-      const ctrl = new AbortController()
-      fetchStats(statsPath, ctrl.signal)
-        .then(value => { if (value !== null && statsPathRef.current === statsPath) setStats(value) })
-        .catch(() => {})
-      const bctrl = new AbortController()
-      fetchWorktreeStatus(sessionId, worktreePath, bctrl.signal).then(value => { if (value !== null) setWtStatus(value) }).catch(() => {})
-    }, pollMs)
-    return () => clearInterval(id)
-  }, [open, pollMs, statsPath, fetchStats, sessionId, worktreePath, fetchWorktreeStatus])
-
   /** Ref the history list actually walks. Empty asks the host for the worktree's
    *  own HEAD, which is right for a detached checkout too. */
-  const effectiveHistoryRef = historyRef ?? stats?.branch ?? ''
+  const effectiveHistoryRef = historyRef ?? stats.branch
 
-  /** The worktree list, readable by the switch effect below without joining its
-   *  deps. The poll hands back a fresh array every 3-15s, so a dependency here
-   *  would blank the tree on a timer. */
-  const worktreesRef = useRef(worktrees)
-  worktreesRef.current = worktrees
-
-  // A source switch drops everything that names the worktree the user just
-  // left: the ref override, the selection, the divergence, and the file list
-  // itself. The list is the one correctness rides on — until the new stats land
-  // there is no tree to trust, and a tick clicked in that window would hand
-  // paths from the old worktree to `git` in the new one ("pathspec did not
-  // match any file(s)"). The placeholder keeps `stats` non-null on purpose: the
-  // panel renders nothing at all when it is null, and unmounting the drawer
-  // mid-switch would be a bigger disruption than the blank tree.
-  //
-  // The branch, though, is already known: it came with the worktree list the
-  // user just picked from. Leaving it empty made the header claim `(no branch)`
-  // for the length of a `git status` — not a slower answer but a wrong one, and
-  // on a large repository it sat there for seconds.
+  // The snapshot follows the worktree key. Reset the user selections and queued
+  // operations that still belong to the previous worktree.
   useEffect(() => {
     setHistoryRef(null)
     setSelected(null)
@@ -789,14 +661,6 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
     tickQueueRef.current = []
     tickEpochRef.current += 1
     setPendingTicks(EMPTY_TICKS)
-    setStats({
-      ...EMPTY_STATS,
-      // No source pinned and no session binding yet: the empty path is what
-      // EMPTY_STATS already means by "nowhere", not a missing value.
-      worktreePath: statsPath ?? '',
-      branch: branchOfWorktree(statsPath, worktreesRef.current) ?? '',
-      repoRoot: rootOfWorktree(statsPath, worktreesRef.current),
-    })
   }, [statsPath])
 
   // Follow the agent across worktree_enter/exit. When the session's binding
@@ -825,7 +689,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
     historyCommits, historyHasMore, historyLoading, historyError,
     historyQuery, setHistoryQuery, loadingMore, loadMoreCommits,
   } = useHistoryList({
-    open, statsPath, refName: effectiveHistoryRef, gen, fetchCommits,
+    open, statsPath, refName: effectiveHistoryRef, gen: gen + refGen, fetchCommits,
     dropSelection: dropHistorySelection,
   })
 
@@ -868,7 +732,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
 
   /** Refs the compare tab reads. An explicit pick wins; otherwise the session's
    *  own branch is compared against the integration branch. */
-  const headRef = compareHead ?? stats?.branch ?? ''
+  const headRef = compareHead ?? stats.branch
   const baseRef = compareBase ?? defaultBase(branches, headRef)
   /** A comparison needs two distinct, named refs; anything else has nothing to show. */
   const comparable = baseRef.length > 0 && headRef.length > 0 && baseRef !== headRef
@@ -878,10 +742,10 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
     const ctrl = new AbortController()
     setCompareStats(null)
     fetchCompare(statsPath, baseRef, headRef, ctrl.signal)
-      .then(value => { if (value !== null) setCompareStats(value) })
+      .then(value => { if (value !== null && !ctrl.signal.aborted) setCompareStats(value) })
       .catch(() => {})
     return () => ctrl.abort()
-  }, [tab, comparable, baseRef, headRef, statsPath, fetchCompare])
+  }, [tab, comparable, baseRef, headRef, statsPath, fetchCompare, gen, refGen])
 
   // A tick stays on the overlay only until a payload confirms it. The first
   // fetch after the git call is exactly that confirmation; without this the
@@ -890,13 +754,13 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
   useEffect(() => {
     setPendingTicks(prev => {
       if (prev.size === 0) return prev
-      const settled = settledTicks(stats?.files ?? [], prev)
+      const settled = settledTicks(stats.files, prev)
       if (settled.size === 0) return prev
       const next = new Map(prev)
       for (const path of settled.keys()) next.delete(path)
       return next
     })
-  }, [stats?.files])
+  }, [stats.files])
 
   /** What the drawer's tree, diff and totals describe. */
   const shown = tab === 'history' ? commitStats : tab === 'compare' ? compareStats : stats
@@ -921,22 +785,17 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
     [fetchFileDiff, statsPath, tab, commitHash, baseRef, headRef, compareStats?.referenceRange],
   )
 
-  // First stats fetch still in flight: render nothing. The cheap binding RPC
-  // often resolves before the heavy stats one — without this guard a persisted
-  // binding would paint the chip with stats === null and crash EnvCard.
-  if (stats === null) return null
+  if (!docked && !open && (stats.error !== undefined || (statsSnapshot == null && stats.branch.length === 0))) return null
 
-  // Chip discipline: the environment card is the session's branch indicator —
-  // it renders whenever the directory is a git repo, clean tree included
-  // (branch + ahead/behind + 0-count totals). Only a stats error (not a repo /
-  // git unavailable) hides the card. An OPEN drawer always stays mounted, so an
-  // empty source can be switched away from.
-  if (stats.error !== undefined && !open && !dock) return null
+  const refreshStatus = (): void => {
+    if (statsPath !== undefined) reopenChanges(statsPath)
+    refreshStats('replace')
+    refreshWorktrees('replace')
+  }
 
   const refresh = (): void => {
+    refreshStatus()
     setGen(g => g + 1)
-    const ctrl = new AbortController()
-    fetchWorktreeStatus(sessionId, worktreePath, ctrl.signal).then(value => { if (value !== null) setWtStatus(value) }).catch(() => {})
   }
 
   /**
@@ -1216,7 +1075,13 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
         t={t}
         wtName={binding?.name ?? null}
         title={stats.worktreePath}
-        onClick={() => { if (openDock?.(sessionId)) return; setOpen(true); setSourcePath(null); setTab('changes'); setGen(g => g + 1) }}
+        onClick={() => {
+          if (openDock?.(sessionId)) { refreshStatus(); return }
+          refresh()
+          setOpen(true)
+          setSourcePath(null)
+          setTab('changes')
+        }}
       />}
       {open || dock ? (
         <Drawer
@@ -1228,7 +1093,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
           shown={shown}
           /** Per-tab in-flight flags, so an empty pane can say "loading" instead
            *  of claiming the repository has nothing in it. */
-          treeLoading={tab === 'changes' || tab === 'files' ? statsLoading
+          treeLoading={tab === 'changes' || tab === 'files' ? statsSnapshot === undefined
             : tab === 'history' ? historyLoading || (commitHash !== null && commitStats === null && !commitStatsFailed)
             : comparable && compareStats === null}
           treeError={tab === 'history' && commitStatsFailed ? t('commitStatsFailed') : undefined}
@@ -1266,6 +1131,8 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
           worktrees={worktrees}
           sessionPath={sessionPath}
           statsPath={statsPath}
+          subscribeToChanges={subscribeToChanges}
+          onOpenSource={refreshStatus}
           onSwitchSource={switchSource}
           segments={segments}
           selected={selected}
@@ -1295,7 +1162,8 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, openDoc
           onCommitDraft={setCommitDraft}
           commitAmend={commitAmend}
           onCommitAmend={setCommitAmend}
-          sync={sync}
+          sync={sync !== null && (sync.detached ? stats.detached : sync.branch === stats.branch)
+            ? { ...sync, ahead: stats.ahead, behind: stats.behind } : null}
           busy={busy}
           opResult={opResult}
           runOp={runOp}
@@ -1389,6 +1257,8 @@ interface DrawerProps {
   sessionPath: string | undefined
   /** Worktree currently read; kept at the panel (it owns the fetch path). */
   statsPath: string | undefined
+  subscribeToChanges: WorkbenchProps['subscribeToChanges']
+  onOpenSource: () => void
   onSwitchSource: (next: string) => void
   segments: Map<string, string>
   selected: string | null
@@ -1476,7 +1346,7 @@ interface DrawerProps {
   onCollapsedChange: (next: Set<string>) => void
 }
 
-function Drawer({ docked, referencePreview, annotations, active: visible, bindNativeClose, sessionId, inputActions, referenceBridge, stats, shown, tab, onSwitchTab, commits, commitHash, onSelectCommit, hasMoreCommits, loadingMore, onLoadMoreCommits, historyRef, onHistoryRef, historyQuery, onHistoryQuery, historyError, treeError, fetchAuthors, fetchRepoTree, fetchIgnoredDir, branches, worktreeBranches, branchesTruncated, remoteBranches, remoteBranchesTruncated, mainWorktreePath, baseRef, headRef, onBaseRef, onHeadRef, comparable, t, binding, worktrees, sessionPath, statsPath, onSwitchSource, segments, selected, onSelect, maximized, onToggleMaximized, theme, mode, family, onMode, onFamily, style, background, onStyle, width, onWidth, panes, onPane, onCommitsTall, historyLayout, onHistoryLayout, onClose, onRefresh, wrap, onToggleWrap, commitDraft, onCommitDraft, commitAmend, onCommitAmend, sync, treeLoading, historyLoading, busy, opResult, runOp, fetchDiscardPlan, onOpError, pendingTicks, onTick, fetchFileDiff, fetchReferenceDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, viewKey, gen, collapsed, onCollapsedChange, filesPlaces, onFilesPlace, filesTrees, onFilesTree }: DrawerProps): ReactNode {
+function Drawer({ docked, referencePreview, annotations, active: visible, bindNativeClose, sessionId, inputActions, referenceBridge, stats, shown, tab, onSwitchTab, commits, commitHash, onSelectCommit, hasMoreCommits, loadingMore, onLoadMoreCommits, historyRef, onHistoryRef, historyQuery, onHistoryQuery, historyError, treeError, fetchAuthors, fetchRepoTree, fetchIgnoredDir, branches, worktreeBranches, branchesTruncated, remoteBranches, remoteBranchesTruncated, mainWorktreePath, baseRef, headRef, onBaseRef, onHeadRef, comparable, t, binding, worktrees, sessionPath, statsPath, subscribeToChanges, onOpenSource, onSwitchSource, segments, selected, onSelect, maximized, onToggleMaximized, theme, mode, family, onMode, onFamily, style, background, onStyle, width, onWidth, panes, onPane, onCommitsTall, historyLayout, onHistoryLayout, onClose, onRefresh, wrap, onToggleWrap, commitDraft, onCommitDraft, commitAmend, onCommitAmend, sync, treeLoading, historyLoading, busy, opResult, runOp, fetchDiscardPlan, onOpError, pendingTicks, onTick, fetchFileDiff, fetchReferenceDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, viewKey, gen, collapsed, onCollapsedChange, filesPlaces, onFilesPlace, filesTrees, onFilesTree }: DrawerProps): ReactNode {
   // Empty stand-in while a commit's change set loads, so every hook below keeps a
   // stable shape and the panes simply render nothing.
   const body = shown ?? EMPTY_STATS
@@ -1514,8 +1384,13 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   // A selection the current source no longer lists (e.g. after a source or tab
   // switch) falls back to the filtered file, else the first — never a dangling
   // highlight. See `active-file.ts` for the order and the reasoning.
-  const active = preferredFile(body.files, activeFilterPaths, selected)
-  const activeFile = body.files.find(file => file.path === active) ?? null
+  const [dirtyFile, setDirtyFile] = useState<{ file: GitFile; source: string | undefined } | null>(null)
+  const active = (tab === 'changes' ? dirtyFile?.file.path : undefined) ?? preferredFile(body.files, activeFilterPaths, selected)
+  const activeFile = (tab === 'changes' ? dirtyFile?.file : undefined) ?? body.files.find(file => file.path === active) ?? null
+  const detailPath = tab === 'changes' && dirtyFile !== null ? dirtyFile.source : statsPath
+  const detailFile = useRef({ file: activeFile, source: detailPath })
+  detailFile.current = { file: activeFile, source: detailPath }
+  const [liveGen, setLiveGen] = useState(0)
   /** The file whose roll-back is being asked about; `plan` is null while the
    *  host is still being asked what it would do. */
   const [discardPending, setDiscardPending] = useState<{ file: GitFile; plan: DiscardPreview | null } | null>(null)
@@ -1537,13 +1412,13 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   useEffect(() => {
     const path = active
     if (path === null || activeKey === null || bundled.length > 0) return
-    const file = body.files.find(f => f.path === path)
-    if (file === undefined || file.binary) return
+    if (activeFile === null || activeFile.binary || detailPath !== statsPath) return
     if (fetched.has(activeKey)) return
     const ctrl = new AbortController()
     setLoading(true)
     fetchFileDiff(path, ctrl.signal)
       .then(diff => {
+        if (ctrl.signal.aborted) return
         // delete+set refreshes the entry's recency, and the oldest entry goes
         // first — the same LRU COMMIT_CACHE_CAPACITY runs one screen up.
         setFetched(prev => {
@@ -1558,9 +1433,9 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
         })
       })
       .catch(() => {})
-      .finally(() => { setLoading(false) })
+      .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
     return () => ctrl.abort()
-  }, [active, activeKey, bundled, body.files, fetched, fetchFileDiff])
+  }, [active, activeKey, bundled, activeFile?.binary, detailPath, statsPath, fetched, fetchFileDiff, liveGen])
 
   // Reset the on-demand cache when the generation (refresh) advances.
   useEffect(() => { setFetched(new Map()) }, [gen])
@@ -1578,6 +1453,8 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null)
   const onSideDirty = useCallback((dirty: boolean): void => {
     setLeaveGuard(prev => paneDirtyReport(prev, dirty))
+    const { file, source } = detailFile.current
+    setDirtyFile(prev => dirty && file !== null ? prev ?? { file, source } : null)
   }, [])
   const guardLeave = (act: () => void, same: boolean): void => {
     const gate = gateLeave(leaveGuard, same)
@@ -1601,6 +1478,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
     // no-op gesture never should have prompted, and its Leave leaves the
     // guard armed.
     settleLeaveAsk()
+    setDirtyFile(null)
     act()
   }
   const nativeClose = useRef<(close: () => void) => boolean>(() => true)
@@ -1627,7 +1505,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
    *
    * The click asks the host what rolling this file back would DO, and only the
    * answer opens the dialog. Deriving the wording from the clicked row instead
-   * would mean describing a file as the last poll saw it: the difference
+   * would mean describing a file as the last status snapshot saw it: the difference
    * between "goes back to its committed content" and "leaves the disk and
    * cannot come back" is the entire subject of the question being asked, and it
    * is exactly the thing a stale row gets wrong.
@@ -1705,6 +1583,24 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   }, [onSelectCommit, splitHistory])
   const openPath = tab === 'files' ? placeAt(filesPlaces, filesKey).open : active
   const dockPage = dockVisiblePage(tab, dockPages[tab], openPath !== null, splitHistory)
+  const workingDetail = visible && tab === 'changes' && (!docked || dockPage === 'code')
+  useEffect(() => {
+    if (!workingDetail || detailPath === undefined) return
+    const prefix = 'worktree\x1f'
+    return subscribeToChanges(detailPath, frame => {
+      if (frame.type !== 'ready' && frame.type !== 'change') return
+      const paths = frame.type === 'change' ? frame.change.paths : null
+      const path = detailFile.current.file?.path
+      if (path !== undefined && affectsFile(detailPath, paths, path)) setLiveGen(value => value + 1)
+      setFetched(previous => {
+        const next = new Map(previous)
+        for (const key of previous.keys()) {
+          if (key.startsWith(prefix) && affectsFile(detailPath, paths, key.slice(prefix.length))) next.delete(key)
+        }
+        return next.size === previous.size ? previous : next
+      })
+    })
+  }, [detailPath, subscribeToChanges, workingDetail])
   /** The two stacked halves' shared box, which the History split measures in. */
   const bodyRef = useRef<HTMLDivElement>(null)
   const commitsRef = useRef<HTMLDivElement>(null)
@@ -1871,7 +1767,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
           fetchFileDiff={fetchReferenceDiff} fetchFileSides={fetchFileSides} /> : null}
         <WorkbenchChrome
           t={t} docked={docked} tab={tab} onTab={leaveTab}
-          source={{ t, worktrees, boundPath: binding?.worktreePath ?? null, sessionPath, statsPath, fallbackBranch: stats.branch, onSwitch: leaveSource }}
+          source={{ t, worktrees, boundPath: binding?.worktreePath ?? null, sessionPath, statsPath, branch: stats.branch, onOpen: onOpenSource, onSwitch: leaveSource }}
           switcher={samePath(mainWorktreePath, stats.repoRoot) ? { t, branches, remoteBranches, worktrees,
             truncated: branchesTruncated || remoteBranchesTruncated, current: stats.detached ? '' : stats.branch,
             busy: busy !== null, onPick: row => { void runOp('switchBranch', switchPayload(row)) } } : null}
@@ -2103,7 +1999,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
                     body.referenceRange?.base ?? baseRef,
                     body.referenceRange?.head ?? headRef,
                   )}
-                  gen={gen}
+                  gen={tab === 'changes' ? gen + liveGen : gen}
                   fetchFileImage={fetchFileImage}
                   fetchRevImage={fetchRevImage}
                 />
@@ -2115,11 +2011,11 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
                   path={active}
                   palette={theme}
                   wrap={wrap}
-                  statsPath={statsPath}
+                  statsPath={detailPath}
                   fetchSides={fetchFileSides}
                   writeChecked={writeChecked}
                   scopeKey={viewKey}
-                  gen={gen}
+                  gen={gen + liveGen}
                   fallbackSegment={segment}
                   fallbackLoading={loading && segment.length === 0}
                   phantomListed={phantomListed}

@@ -38,7 +38,7 @@ export interface UntrackedMeasure {
  *  be tested without one. */
 export interface UntrackedIo {
   /** null when the path does not stat — missing, or not ours to open. */
-  readonly stat: (path: string) => Promise<{ mtimeMs: number; size: number } | null>
+  readonly stat: (path: string) => Promise<{ mtimeMs: number; ctimeMs?: number; size: number } | null>
   /** First `length` bytes, or null when the file cannot be opened. */
   readonly readPrefix: (path: string, length: number) => Promise<Buffer | null>
   /** Whole file, or null when it cannot be read (vanished, locked). */
@@ -53,6 +53,7 @@ export const UNTRACKED_MEASURE_CAPACITY = 256
 
 interface CacheEntry {
   readonly mtimeMs: number
+  readonly ctimeMs?: number
   readonly size: number
   readonly measure: UntrackedMeasure
 }
@@ -74,11 +75,11 @@ export class UntrackedMeasures {
   }
 
   /** Count one file, from the cache when its bytes have not moved. */
-  async measure(io: UntrackedIo, path: string): Promise<UntrackedMeasure> {
+  async measure(io: UntrackedIo, path: string, fresh = false): Promise<UntrackedMeasure> {
     const info = await io.stat(path)
     if (info === null) return { lineCount: 0, binary: false, diffable: false }
     const hit = this.entries.get(path)
-    if (hit !== undefined && hit.mtimeMs === info.mtimeMs && hit.size === info.size) {
+    if (!fresh && hit !== undefined && hit.mtimeMs === info.mtimeMs && hit.ctimeMs === info.ctimeMs && hit.size === info.size) {
       this.entries.delete(path)
       this.entries.set(path, hit)
       return hit.measure
@@ -91,7 +92,7 @@ export class UntrackedMeasures {
     // would keep reporting them after the file reads fine.
     if (measure === null) return { lineCount: 0, binary: false, diffable: false }
     this.entries.delete(path)
-    this.entries.set(path, { mtimeMs: info.mtimeMs, size: info.size, measure })
+    this.entries.set(path, { ...info, measure })
     if (this.entries.size > this.capacity) {
       const oldest = this.entries.keys().next()
       if (!oldest.done) this.entries.delete(oldest.value)

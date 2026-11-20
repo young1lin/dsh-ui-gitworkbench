@@ -22,6 +22,18 @@ export function pathKey(path: string | null | undefined): string {
   return path === null || path === undefined ? '' : normalize(path)
 }
 
+/** A watcher can report a directory, or lose the name of the changed entry. */
+export function affectsFile(root: string, paths: readonly string[] | null, file: string): boolean {
+  if (paths === null) return true
+  const windows = /^[a-z]:|^[/\\]{2}/i.test(root)
+  const key = (path: string): string => windows ? normalize(path).toLowerCase() : path
+  const target = key(file)
+  return paths.some(path => {
+    const changed = key(path)
+    return target === changed || target.startsWith(`${changed}/`)
+  })
+}
+
 /**
  * Whether two paths name the same place.
  *
@@ -61,92 +73,6 @@ export function viewedPath(
   sessionPath: string | undefined,
 ): string | undefined {
   return open ? sourcePath ?? sessionPath : sessionPath
-}
-
-/**
- * Whether the cheap closed-drawer binding probe should be on a timer.
- *
- * With the drawer shut, nothing re-read the session's binding: the fetch that
- * carries it is keyed on the session id, the session cwd and `open`, and
- * `worktree_enter` changes none of those — dsh's `session.header.cwd` is
- * immutable, so the binding is the plugin's own state and the sessions store
- * never mentions it. The 3-15s poll that would have caught it starts at
- * `if (!open) return`. So the chip went on saying `main` after the agent had
- * entered a worktree, and only opening the drawer — the one act that flips
- * `open` — brought it up to date.
- *
- * The gate is narrow on purpose. A binding can only move from inside a turn
- * (`worktree_enter` and `worktree_exit` are agent tools), so an idle session has
- * nothing to watch; and this panel is mounted in EVERY session header, so a
- * timer that runs while nothing can change is a per-header cost for no answer.
- *
- * @param open - whether the drawer is showing; open has its own poll.
- * @param agentRunning - whether the session's agent has a turn in flight.
- */
-export function probesClosedBinding(open: boolean, agentRunning: boolean | undefined): boolean {
-  return !open && agentRunning === true
-}
-
-/**
- * Whether a binding probe disagrees with the binding the chip is showing.
- *
- * The probe is `gitWorkbench/sessionWorktree`, which reads the bindings JSON and
- * spawns no git at all — that is what makes it affordable on a timer. It cannot
- * replace the status fetch (no worktree list, no branches, so no picker and no
- * badge), so it is used as a change DETECTOR: while the answer holds, the poll
- * costs one file read; the moment it moves, one full `worktreeStatus` refetch
- * repaints everything at once.
- *
- * Paths are compared through {@link samePath} rather than raw. Both sides come
- * from the same file today, but a raw `!==` here would turn one separator
- * difference into a `worktree list` + `branch` pair every three seconds behind
- * a chip that was already correct.
- *
- * @param probe - what the bindings file says now; null fields mean unbound.
- * @param shown - the binding the panel currently renders, or null when unbound.
- */
-export function bindingChanged(
-  probe: { readonly worktreePath: string | null; readonly name: string | null },
-  shown: { readonly worktreePath: string; readonly name: string } | null,
-): boolean {
-  const probed = probe?.worktreePath ?? null
-  const rendered = shown?.worktreePath ?? null
-  // Enter and exit both land here: one side has a path and the other does not.
-  if (probed === null || rendered === null) return probed !== rendered
-  if (!samePath(probed, rendered)) return true
-  // Same directory, different name — a re-enter can reuse the path, and the
-  // name is what the badge prints.
-  return (probe.name ?? '') !== (shown?.name ?? '')
-}
-
-/**
- * Whether a turn that was in flight has just come to an end.
- *
- * The shut chip's stats freeze on mount: the fetch that carries them re-runs
- * only on source switches and gen bumps, and the 3-15s poll starts at
- * `if (!open) return`. So an agent that wrote files all turn left the header
- * counting the tree as it was before the turn — until someone opened the
- * drawer, which is the one act that already refreshes everything.
- *
- * `running` is mirrored live by the sessions store, and a turn boundary is
- * when agent-caused side effects have stopped accumulating — the one instant
- * a shut chip should pay for fresh numbers. One fetch per turn, and none for
- * an idle session, which is the cost rule this panel lives under (it mounts
- * in every session header).
- *
- * The transition is read strictly: `false → true` is a turn STARTING, whose
- * numbers are seconds away from being rewritten, and a missing `next` counts
- * as ended because a turn in flight cannot still be in flight once the store
- * stops saying so.
- *
- * @param prevRunning - whether the agent had a turn in flight last render.
- * @param nextRunning - whether it has one now.
- */
-export function turnSettled(
-  prevRunning: boolean | undefined,
-  nextRunning: boolean | undefined,
-): boolean {
-  return prevRunning === true && nextRunning !== true
 }
 
 /**

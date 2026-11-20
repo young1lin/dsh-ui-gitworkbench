@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { WorkbenchCloseGuards } from '../src/client/workbench-dock.ts'
 import { ReferenceNavigation } from '../src/client/reference-navigation.ts'
 import { en, zh } from '../src/client/locales.ts'
+import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 
 vi.mock('../src/client/GitWorkbenchPanel.tsx', () => ({ GitWorkbenchPanel: props => createElement('panel-probe', props) }))
 import { apply } from '../src/client/index.ts'
@@ -12,6 +13,7 @@ import { DockedWorkbench, WORKBENCH_TAB } from '../src/client/DockedWorkbench.ts
 function harness(available = true, text = false, native = false) {
   const slots: { registration: any; component: any }[] = []
   const disposers: (() => void)[] = []
+  const unmountRemote = vi.fn(async () => {})
   let language: 'zh' | 'en' = 'zh'
   let foreground = 'session-a'
   let definition: any
@@ -23,6 +25,7 @@ function harness(available = true, text = false, native = false) {
   }
   const ctx = {
     connection: { rpc: { call: vi.fn() } },
+    remote: { $mount: vi.fn<(contribution: TypertRemoteContribution) => Promise<typeof unmountRemote>>(async () => unmountRemote), $stream: vi.fn() },
     uiConversation: text ? { userText: { register: vi.fn(() => () => {}) } } : undefined,
     inputTriggers: text ? { registerSource: vi.fn(() => () => {}) } : undefined,
     contextMenus: native ? { register: vi.fn(() => () => {}) } : undefined,
@@ -42,7 +45,7 @@ function harness(available = true, text = false, native = false) {
     },
   }
   apply(ctx as never)
-  return { slots, sidebar, ctx, definition: () => definition, close: (...args: Parameters<NonNullable<typeof close>>) => close?.(...args),
+  return { slots, sidebar, ctx, unmountRemote, definition: () => definition, close: (...args: Parameters<NonNullable<typeof close>>) => close?.(...args),
     language: (value: typeof language) => { language = value }, foreground: (value: string) => { foreground = value },
     dispose: () => { for (const dispose of disposers.reverse()) dispose() } }
 }
@@ -50,6 +53,11 @@ function harness(available = true, text = false, native = false) {
 describe('native DSH workbench tab', () => {
   it('registers and disposes the native file action, rejects late requests after the foreground session changes', async () => {
     const app = harness(true, true, true)
+    const codec = app.ctx.remote.$mount.mock.calls[0]![0].descriptors[0]!.parameters[0]!.codec
+    if (codec.mode !== 'strict') throw new Error('The dsh client only mounts strict stream inputs')
+    const parser = codec.create()
+    expect(parser.parse('C:/repo')).toBe('C:/repo')
+    expect(() => parser.parse(null)).toThrow(TypeError)
     const entry = app.ctx.contextMenus!.register.mock.calls[0]![0]
     const target = { sessionId: 'session-a', path: 'C:/repo/worktrees/topic/a.ts', line: 9 }
     const actions = entry.resolve(target, new AbortController().signal)
@@ -66,9 +74,11 @@ describe('native DSH workbench tab', () => {
     await actions[0].run()
     expect(service.get('session-a')?.view).toEqual({ kind: 'working' })
     expect(service.getOptions('session-a')).toEqual({ changes: true, line: 9 })
-    const codec = app.ctx.inputTriggers!.registerSource.mock.calls.map(call => call[0]).find(source => source.name === 'git-workbench-annotations')
-    expect(codec).toBeDefined()
+    const inputCodec = app.ctx.inputTriggers!.registerSource.mock.calls.map(call => call[0]).find(source => source.name === 'git-workbench-annotations')
+    expect(inputCodec).toBeDefined()
     app.dispose()
+    await Promise.resolve()
+    expect(app.unmountRemote).toHaveBeenCalledOnce()
     expect(service.size()).toBe(0)
   })
   it('registers a business reference renderer and routes it only to the originating foreground workbench', async () => {

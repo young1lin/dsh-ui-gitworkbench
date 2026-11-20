@@ -23,8 +23,8 @@
  *
  * `commitStats` and the commit branch of `fileDiff` read immutable objects, so
  * both answer from a bounded per-process cache and both spawn their git reads
- * concurrently — a git spawn costs about 100ms on Windows and dominates the
- * work. `stats` reads the working tree and is never cached.
+ * concurrently. `stats` shares the latest working-tree snapshot while its
+ * watcher version is current.
  *
  * Worktree emulation rides on the same service: `worktreeEnter` creates (or
  * reuses) `<repoRoot>/.agents/worktrees/<name>` as a real git worktree on
@@ -42,7 +42,7 @@
  * @module @young1lin/dsh-ui-gitworkbench
  */
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
@@ -89,6 +89,9 @@ import { locateNativeFile, type NativeFileLocation } from './native-file.js'
 import type { FileReference, ReferenceRange, ReferenceRequest } from './reference-contract.js'
 import { BINARY_SNIFF_BYTES, UntrackedMeasures, type UntrackedIo, type UntrackedMeasure } from './untracked.js'
 import { isMainWorktree, resolveRepoRoot, rootedDir } from './repo-root.js'
+import { canonicalDirectory, repositoryLocation, RepositoryWatchHub, type RepositoryVersion } from './repository-watch.js'
+import type { WorktreeFrame } from './workbench-change.js'
+import { WorkbenchReadBudget, WorkbenchReads, type WorkbenchReadValue } from './workbench-reads.js'
 import { diffTooLarge, targetTooLarge, SIDE_BYTE_CAP, SIDE_LINE_CAP } from './side-guard.js'
 import { IMAGE_BYTE_CAP, sniffImage } from './image-sniff.js'
 import { LOG_FORMAT, parseLog, type GitCommit } from './git-log.js'
@@ -209,6 +212,16 @@ export interface WorkbenchStats {
   readonly error?: string
 }
 
+interface RepositoryBranches {
+  worktrees: WorktreeEntry[]
+  branches: string[]
+  branchesTruncated: boolean
+  remoteBranches: string[]
+  remoteBranchesTruncated: boolean
+  mainWorktreePath: string | null
+  complete: boolean
+}
+
 interface GitResult {
   readonly stdout: string
   readonly exitCode: number
@@ -319,6 +332,15 @@ export class GitWorkbenchService extends TypertRemoteService {
   private readonly commitStatsCache = new CommitPayloadCache<WorkbenchStats>(COMMIT_CACHE_CAPACITY)
   /** Single-file commit diffs, keyed by worktree + hash + path. */
   private readonly commitDiffCache = new CommitPayloadCache<string>(COMMIT_DIFF_CACHE_CAPACITY)
+  private readonly changes = new RepositoryWatchHub(bindingsPath(homedir()))
+  private readonly readBudget = new WorkbenchReadBudget(2)
+  private readonly statusReads = new WorkbenchReads<WorkbenchStats, RepositoryVersion>(
+    this.readBudget, value => value.error === undefined, 1_000, 6, value => value.files.length, 65_536,
+  )
+  private readonly branchReads = new WorkbenchReads<RepositoryBranches, RepositoryVersion>(this.readBudget, value => value.complete)
+  private readonly syncReads = new WorkbenchReads<Tracking & { hasRemote: boolean }, RepositoryVersion>(this.readBudget, () => true)
+  private readonly sideReads = new WorkbenchReads<FileSides, RepositoryVersion>(this.readBudget, () => false)
+  private readonly diffReads = new WorkbenchReads<{ readonly diff: string }, RepositoryVersion>(this.readBudget, () => false)
 
   /**
    * Bindings mirrored in memory, keyed by session id. The prompt-context
@@ -339,6 +361,14 @@ export class GitWorkbenchService extends TypertRemoteService {
 
   constructor(ctx: Context) {
     super(ctx, 'gitWorkbench')
+    ctx.effect(() => () => {
+      this.changes.dispose()
+      this.statusReads.dispose()
+      this.branchReads.dispose()
+      this.syncReads.dispose()
+      this.sideReads.dispose()
+      this.diffReads.dispose()
+    })
     this.registerWorktreeTools(ctx)
     this.registerWorktreePrompt(ctx)
     // Fires for every session the process publishes — fresh subagents and
@@ -501,7 +531,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       execute: async (_args: Record<string, never>, exec: ToolRunContext) => {
         const session = exec.agent?.session
         if (session === undefined) return { ok: false, error: 'worktree tools require a calling session' }
-        const result = await this.worktreeStatus(session.id, session.header.cwd ?? '', exec.signal)
+        const result = await this.worktreeStatus(session.id, session.header.cwd ?? '', false, exec.signal)
         // STATUS_SCHEMA spells the two structured faces as loose object nodes
         // (additionalProperties: true) for forward compatibility; the typed
         // interfaces are plain JSON at runtime, so widening them here is
@@ -516,41 +546,83 @@ export class GitWorkbenchService extends TypertRemoteService {
     }))
   }
 
-  /** Working-tree change stats for a worktree (plain-identifier params; signal last — SRC requirements). */
-  @Remote('stats')
-  async stats(worktreePath: string | undefined, signal: AbortSignal): Promise<WorkbenchStats> {
-    const cwd = typeof worktreePath === 'string' && worktreePath.length > 0 ? worktreePath : process.cwd()
+  @Remote({ mode: 'stream' })
+  async *followChanges(worktreePath: string, signal: AbortSignal): AsyncGenerator<WorktreeFrame> {
+    if (typeof worktreePath !== 'string' || worktreePath.length === 0) return
+    const locate = async (cwd: string, lifetime: AbortSignal): Promise<string> => {
+      const result = await this.git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'], lifetime)
+      return result.exitCode === 0 ? result.stdout : ''
+    }
+    while (!signal.aborted) {
+      const location = await repositoryLocation(worktreePath, locate, signal)
+      let relocated = false
+      for await (const frame of this.changes.follow(location, signal)) {
+        if (frame.type === 'relocate') relocated = true
+        else yield frame
+      }
+      if (!relocated) return
+    }
+  }
 
-    // Three independent reads of the same worktree. Running them together is
-    // safe: git takes .git/index.lock only to write back a refreshed index and
-    // skips that write when it cannot get the lock, so the reports stay correct.
-    //
-    // `git diff HEAD` is NOT among them any more. This call is polled — every
-    // 3 seconds while an agent is running — and the full patch is the most
-    // expensive thing in it by a wide margin: measured on a worktree with
-    // 90,000 changed lines it took 595ms and produced 7.43MB, of which the
-    // 400,000-character clip below then discarded 94.6% before it ever reached
-    // the browser. The tree and the counters need only `status` and
-    // `--numstat`, both of which stay around 110-140ms at that size, and the
-    // pane already fetches the file it is actually showing through `fileDiff`.
-    // The fourth read resolves where the rest of this method must run: the
-    // repository ROOT. The paths this method handles are repository-relative
-    // (that is what porcelain status prints wherever it runs), so the
-    // untracked files read below must be joined against the root — a session
-    // opened at `repo/server` would otherwise look for `repo/server/server/f`.
-    // The three git reads themselves are cwd-INSENSITIVE (their output names
-    // paths from the repository root whatever directory they run in), so they
-    // stay on the session's own directory and the root resolve rides along in
-    // the same batch: the polled call pays for it in wall time not at all.
-    const [statusInfo, numstat, revInfo, root] = await Promise.all([
-      this.git(cwd, ['status', '--porcelain=v1', '--branch', '--untracked-files=all'], signal),
-      this.git(cwd, ['diff', 'HEAD', '--numstat'], signal),
-      this.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], signal),
-      this.rootedDirOf(worktreePath, signal),
+  /** Working-tree snapshot, shared across tabs observing this canonical worktree. */
+  @Remote('stats')
+  async stats(worktreePath: string | undefined, fresh: boolean | undefined, signal: AbortSignal): Promise<WorkbenchStats> {
+    const cwd = this.cwdOf(worktreePath)
+    const root = await this.rootedDirOf(cwd, signal)
+    const snapshot = await this.statusReads.get(root, () => this.changes.version(root), fresh !== false, signal,
+      async (lifetime, version, previous) =>
+        await this.refreshChangedFiles(root, version, previous, lifetime) ?? this.readWorktreeStats(root, lifetime))
+    return { ...snapshot, worktreePath: cwd }
+  }
+
+  private async refreshChangedFiles(
+    root: string, version: RepositoryVersion | undefined,
+    previous: WorkbenchReadValue<WorkbenchStats, RepositoryVersion> | undefined, signal: AbortSignal,
+  ): Promise<WorkbenchStats | undefined> {
+    if (version === undefined || previous === undefined || version.epoch !== previous.version.epoch
+      || version.number !== previous.version.number + 1 || version.change.paths === null) return
+    const { paths } = version.change
+    if (version.change.metadata) {
+      if (paths.length !== 0) return
+      const { tracking, localBranch } = await this.readTracking(root, signal)
+      if (!localBranch || tracking.branch !== previous.value.branch) return
+      return { ...previous.value, ahead: tracking.ahead, behind: tracking.behind }
+    }
+    const oldFiles = previous.value.files
+    const wanted = new Set(paths)
+    const existing = oldFiles.filter(file => wanted.has(file.path))
+    // Pathspecs cannot infer a rename, directory replacement, submodule change
+    // or a new file from a prior snapshot. Keep the narrow read to known files.
+    if (existing.length !== paths.length || existing.some(file => file.status !== 'modified' && file.status !== 'untracked')) return
+    const ordinary = await Promise.all(paths.map(async path => {
+      try { return (await lstat(resolveInside(root, path))).isFile() } catch { return false }
+    }))
+    if (ordinary.some(file => !file)) return
+    const [status, numstat] = await Promise.all([
+      this.git(root, ['--no-optional-locks', '--literal-pathspecs', 'status', '--porcelain=v1', '--untracked-files=all', '--', ...paths], signal),
+      this.git(root, ['--literal-pathspecs', 'diff', 'HEAD', '--numstat', '--', ...paths], signal),
+    ])
+    if (status.exitCode !== 0 || numstat.exitCode !== 0) return
+    const files = parseStatus(status.stdout, parseNumstat(numstat.stdout))
+    if (files.some(file => !wanted.has(file.path) || (file.status !== 'modified' && file.status !== 'untracked'))) return
+    await this.fillUntracked(root, files, signal, wanted)
+    const byPath = new Map(files.map(file => [file.path, file]))
+    const updated = oldFiles.flatMap(file => wanted.has(file.path) ? byPath.get(file.path) ?? [] : file)
+    return { ...previous.value, ...worktreeTotals(updated), files: updated }
+  }
+
+  private async readWorktreeStats(root: string, signal: AbortSignal): Promise<WorkbenchStats> {
+    const [statusInfo, numstat, revInfo] = await Promise.all([
+      this.git(root, ['--no-optional-locks', 'status', '--porcelain=v1', '--branch', '--untracked-files=all'], signal),
+      this.git(root, ['diff', 'HEAD', '--numstat'], signal),
+      this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD'], signal),
     ])
     if (statusInfo.exitCode !== 0) {
       const detail = statusInfo.stderr.length > 0 ? `: ${statusInfo.stderr}` : ''
-      return { ...emptyStats(cwd), error: `git status failed (exit ${statusInfo.exitCode})${detail}` }
+      return { ...emptyStats(root), error: `git status failed (exit ${statusInfo.exitCode})${detail}` }
+    }
+    if (numstat.exitCode !== 0 && !statusInfo.stdout.startsWith('## No commits yet on ')) {
+      return { ...emptyStats(root), error: numstat.stderr || 'git diff --numstat failed' }
     }
 
     const counts = parseNumstat(numstat.stdout)
@@ -561,27 +633,7 @@ export class GitWorkbenchService extends TypertRemoteService {
     // that used to follow — decoding some of them and synthesizing new-file
     // segments into the payload — is gone with the payload itself; `fileDiff`
     // synthesizes the one segment the reader has actually opened.
-    const untracked = files.filter(file => file.status === 'untracked')
-    const measured = await mapPooled(untracked, UNTRACKED_READ_CONCURRENCY, file => measureUntracked(root, file.path))
-
-    for (const [index, file] of untracked.entries()) {
-      const measure = measured[index]
-      file.addedLines = measure.lineCount
-      file.binary = measure.binary
-    }
-
-    let addedLines = 0
-    let deletedLines = 0
-    let addedFiles = 0
-    let deletedFiles = 0
-    let modifiedFiles = 0
-    for (const file of files) {
-      addedLines += file.addedLines
-      deletedLines += file.deletedLines
-      if (file.status === 'added' || file.status === 'untracked') addedFiles += 1
-      else if (file.status === 'deleted') deletedFiles += 1
-      else modifiedFiles += 1
-    }
+    await this.fillUntracked(root, files, signal)
 
     let branch = revInfo.stdout.trim()
     let detached = false
@@ -589,30 +641,32 @@ export class GitWorkbenchService extends TypertRemoteService {
       // rev-parse names nothing before the first commit, but symbolic-ref
       // still resolves an unborn branch: a fresh `git init` shows its branch
       // name in the chip rather than a detached hash or a blank.
-      const sym = (await this.git(cwd, ['symbolic-ref', '--short', 'HEAD'], signal)).stdout.trim()
+      const sym = (await this.git(root, ['symbolic-ref', '--short', 'HEAD'], signal)).stdout.trim()
       if (sym.length > 0) {
         branch = sym
       } else {
         detached = true
-        const short = (await this.git(cwd, ['rev-parse', '--short', 'HEAD'], signal)).stdout.trim()
+        const short = (await this.git(root, ['rev-parse', '--short', 'HEAD'], signal)).stdout.trim()
         branch = short.length > 0 ? short : ''
       }
     }
     const { ahead, behind } = parseBranch(statusInfo.stdout)
 
-
     return {
       // `root` is a real root here, not the cwd fallback: outside a
       // repository `git status` failed above and the error shape went out.
-      worktreePath: cwd, repoRoot: root, branch, ahead, behind, detached,
-      addedLines, deletedLines, addedFiles, deletedFiles, modifiedFiles,
-      // No bundled patch: every per-file diff is fetched on demand. See the
-      // reads above for what that saves and why it is affordable.
-      files, diff: '',
-      // No log here: this call is polled every 15s, and the history list follows
-      // a ref this one knows nothing about. `commits` serves it instead.
-      commits: [],
+      worktreePath: root, repoRoot: root, branch, ahead, behind, detached,
+      ...worktreeTotals(files), files, diff: '', commits: [],
     }
+  }
+
+  private async fillUntracked(root: string, files: readonly MutableGitFile[], signal: AbortSignal, fresh?: ReadonlySet<string>): Promise<void> {
+    await mapPooled(files.filter(file => file.status === 'untracked'), UNTRACKED_READ_CONCURRENCY, async file => {
+      signal.throwIfAborted()
+      const measure = await measureUntracked(root, file.path, fresh?.has(file.path))
+      file.addedLines = measure.lineCount
+      file.binary = measure.binary
+    })
   }
 
   /**
@@ -667,15 +721,12 @@ export class GitWorkbenchService extends TypertRemoteService {
       this.commitDiffCache.set(key, shown.stdout)
       return { diff: shown.stdout }
     }
-    const tracked = await this.git(root, ['diff', DIFF_CONTEXT_ARG, 'HEAD', '--', path], signal)
-    if (tracked.stdout.trim().length > 0) return { diff: tracked.stdout }
-    // Empty for a TRACKED file is real, not a missing diff: the line-ending
-    // phantom (autocrlf / eol attributes make the stat check and the clean
-    // filter disagree) lists such files modified forever while git itself
-    // finds no content difference. Synthesizing a new-file segment for one
-    // would paint a whole-file addition git does not see.
-    if (!await this.isUntracked(root, path, signal)) return { diff: '' }
-    return { diff: await untrackedSegment(root, path) ?? '' }
+    return this.diffReads.get(JSON.stringify([root, path]), () => this.changes.version(root), false, signal, async lifetime => {
+      const tracked = await this.git(root, ['diff', DIFF_CONTEXT_ARG, 'HEAD', '--', path], lifetime)
+      if (tracked.stdout.trim().length > 0) return { diff: tracked.stdout }
+      if (!await this.isUntracked(root, path, lifetime)) return { diff: '' }
+      return { diff: await untrackedSegment(root, path) ?? '' }
+    })
   }
 
   /**
@@ -712,9 +763,10 @@ export class GitWorkbenchService extends TypertRemoteService {
     // The unstaged layer READS THE FILE, so its absolute path is built by the
     // lock rather than by a join — see path-lock.ts. Done here, once, so the
     // one place that resolves a client path is visible in this method.
-    return layer === 'unstaged'
-      ? await this.unstagedSides(root, path, resolveInside(root, path), signal)
-      : await this.stagedSides(root, path, signal)
+    return this.sideReads.get(JSON.stringify([root, path, layer]), () => this.changes.version(root), false, signal, lifetime =>
+      layer === 'unstaged'
+        ? this.unstagedSides(root, path, resolveInside(root, path), lifetime)
+        : this.stagedSides(root, path, lifetime))
   }
 
   /** The unstaged layer: diff index→worktree, target = the working-tree file.
@@ -1578,6 +1630,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       file.bindings[sessionId] = binding
       await io.save(file)
       this.bindingMirror.set(sessionId, binding)
+      this.changes.bindingsChanged()
     })
     // Relative to the SESSION cwd, not the repository root: a session opened
     // at a subdirectory reaches the worktree through `..`, and the bare
@@ -1622,6 +1675,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       }
       delete file.bindings[sessionId]
       await io.save(file)
+      this.changes.bindingsChanged()
       this.bindingMirror.delete(sessionId)
       return { ok: true, worktreePath: binding.worktreePath, hint: remove === true ? 'Worktree removed and binding cleared.' : 'Binding cleared; worktree kept on disk.' }
     })
@@ -1653,7 +1707,7 @@ export class GitWorkbenchService extends TypertRemoteService {
    * the list spells it, for a session opened at a subdirectory.
    */
   @Remote('worktreeStatus')
-  async worktreeStatus(sessionId: string, repoPath: string, signal: AbortSignal): Promise<{ binding: WorktreeBinding | null; bindingInherited: boolean; worktrees: WorktreeEntry[]; branches: string[]; branchesTruncated: boolean; remoteBranches: string[]; remoteBranchesTruncated: boolean; mainWorktreePath: string | null; repoRoot: string | null }> {
+  async worktreeStatus(sessionId: string, repoPath: string, fresh: boolean | undefined, signal: AbortSignal): Promise<{ binding: WorktreeBinding | null; bindingInherited: boolean; worktrees: WorktreeEntry[]; branches: string[]; branchesTruncated: boolean; remoteBranches: string[]; remoteBranchesTruncated: boolean; mainWorktreePath: string | null; repoRoot: string | null }> {
     const file = await this.bindingsIo().load()
     const effective = typeof sessionId === 'string' && sessionId.length > 0
       ? resolveEffectiveBinding(sessionId, this.parentOf, id => file.bindings[id])
@@ -1664,8 +1718,16 @@ export class GitWorkbenchService extends TypertRemoteService {
     // would answer about whatever directory dsh was started in, not this session's.
     const caller = typeof repoPath === 'string' && repoPath.length > 0 ? repoPath.replace(/\\/g, '/') : process.cwd()
     const cwd = binding?.repoRoot ?? caller
-    const root = await this.repoRootOf(cwd, signal)
+    const directory = await canonicalDirectory(cwd)
+    const resolved = this.changes.isRepository(directory) ? directory : await this.repoRootOf(cwd, signal)
+    const root = resolved === null ? null : await canonicalDirectory(resolved)
     if (root === null) return { binding, bindingInherited, worktrees: [], branches: [], branchesTruncated: false, remoteBranches: [], remoteBranchesTruncated: false, mainWorktreePath: null, repoRoot: null }
+    const { complete: _complete, ...branchesList } = await this.branchReads.get(root, () => this.changes.version(root, true), fresh !== false, signal,
+      lifetime => this.readRepositoryBranches(root, lifetime))
+    return { binding, bindingInherited, ...branchesList, repoRoot: root }
+  }
+
+  private async readRepositoryBranches(root: string, signal: AbortSignal): Promise<RepositoryBranches> {
     const [listed, named, remote] = await Promise.all([
       this.git(root, ['worktree', 'list', '--porcelain'], signal),
       this.git(root, ['branch', '--sort=-committerdate', '--format=%(refname:short)'], signal),
@@ -1678,15 +1740,13 @@ export class GitWorkbenchService extends TypertRemoteService {
     // branch whose local twin fell past the cap is still not remote-only.
     const remoteOnly = capBranches(remoteOnlyBranches(names(remote.stdout), all), BRANCH_LIST_CAP)
     return {
-      binding,
-      bindingInherited,
       worktrees: parseWorktreeList(listed.stdout),
       branches,
       branchesTruncated,
       remoteBranches: remoteOnly.branches,
       remoteBranchesTruncated: remoteOnly.branchesTruncated,
       mainWorktreePath: mainWorktreePath(listed.stdout),
-      repoRoot: root,
+      complete: listed.exitCode === 0 && named.exitCode === 0 && remote.exitCode === 0,
     }
   }
 
@@ -1746,22 +1806,36 @@ export class GitWorkbenchService extends TypertRemoteService {
   /**
    * Where the current branch stands against its upstream.
    *
-   * Read from `git status` rather than `rev-list --count`, because the drawer
-   * needs the same call to tell "tracks nothing" apart from "tracks origin and
-   * is level with it" — the first is what makes push pass `--set-upstream`, and
-   * a count query answers zero for both.
    * @param worktreePath - directory to read; empty falls back to the host cwd.
    * @param signal - abort signal.
    * @returns the branch, its upstream, and the divergence in commits.
    */
   @Remote('syncStatus')
   async syncStatus(worktreePath: string, signal: AbortSignal): Promise<Tracking & { hasRemote: boolean }> {
-    const cwd = this.cwdOf(worktreePath)
-    const [status, remotes] = await Promise.all([
-      this.git(cwd, ['status', '--porcelain=v1', '--branch'], signal),
-      this.git(cwd, ['remote'], signal),
-    ])
-    return { ...parseTracking(status.stdout), hasRemote: remotes.stdout.trim().length > 0 }
+    const root = await this.rootedDirOf(worktreePath, signal)
+    return this.syncReads.get(root, () => this.changes.version(root, true), false, signal, async lifetime => {
+      const [{ tracking }, remotes] = await Promise.all([
+        this.readTracking(root, lifetime),
+        this.git(root, ['remote'], lifetime),
+      ])
+      return { ...tracking, hasRemote: remotes.stdout.trim().length > 0 }
+    })
+  }
+
+  private async readTracking(root: string, signal: AbortSignal): Promise<{ tracking: Tracking; localBranch: boolean }> {
+    const head = await this.git(root, ['symbolic-ref', '-q', 'HEAD'], signal)
+    if (head.exitCode !== 0) {
+      return { tracking: parseTracking(head.exitCode === 1 ? '## HEAD (no branch)' : ''), localBranch: false }
+    }
+    const ref = head.stdout.trim()
+    const result = await this.git(root, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ref], signal)
+    // for-each-ref also matches descendants of a missing ref. Only use the
+    // exact row so an unborn branch keeps its own name.
+    const row = result.stdout.split(/\r?\n/).find(line => line.startsWith(`${ref}\0`))
+    const [, upstream, counts] = row?.split('\0') ?? []
+    const name = ref.replace(/^refs\/heads\//, '')
+    const suffix = upstream ? `...${upstream}${counts ? ` ${counts}` : ''}` : ''
+    return { tracking: parseTracking(`## ${name}${suffix}`), localBranch: result.exitCode === 0 && ref.startsWith('refs/heads/') }
   }
 
   /**
@@ -1797,7 +1871,7 @@ export class GitWorkbenchService extends TypertRemoteService {
    * What discarding this file WOULD do, without doing it.
    *
    * The confirmation has to state the real consequence, and only git knows it:
-   * the drawer's own file list is a poll old, and the difference between "this
+   * the drawer's file list may lag a just-completed write, and the difference between "this
    * goes back to its committed content" and "this file leaves the disk and
    * cannot come back" is exactly the difference the reader is being asked
    * about. So the dialog is built from this, read fresh, rather than from the
@@ -1936,12 +2010,13 @@ export class GitWorkbenchService extends TypertRemoteService {
    */
   @Remote('fetch')
   async fetch(worktreePath: string, signal: AbortSignal): Promise<GitOpResult & { tracking?: Tracking }> {
-    const result = await this.writeOp(this.cwdOf(worktreePath), () => fetchArgv(), signal, NETWORK_GRACE_MS)
+    const cwd = this.cwdOf(worktreePath)
+    const result = await this.writeOp(cwd, () => fetchArgv(), signal, NETWORK_GRACE_MS)
     if (!result.ok) return result
     // The point of fetching is the count it produces, so report it in the same
     // round trip rather than making the client ask again.
-    const status = await this.git(this.cwdOf(worktreePath), ['status', '--porcelain=v1', '--branch'], signal)
-    return { ...result, tracking: parseTracking(status.stdout) }
+    const { tracking } = await this.readTracking(cwd, signal)
+    return { ...result, tracking }
   }
 
   /**
@@ -1969,8 +2044,7 @@ export class GitWorkbenchService extends TypertRemoteService {
   @Remote('push')
   async push(worktreePath: string, signal: AbortSignal): Promise<GitOpResult> {
     const cwd = this.cwdOf(worktreePath)
-    const status = await this.git(cwd, ['status', '--porcelain=v1', '--branch'], signal)
-    const tracking = parseTracking(status.stdout)
+    const { tracking } = await this.readTracking(cwd, signal)
     if (tracking.detached) return { ok: false, failure: 'unknown', error: 'HEAD is detached; nothing to push' }
     if (tracking.branch.length === 0) return { ok: false, failure: 'unknown', error: 'no branch to push' }
     if (tracking.upstream !== null) return this.writeOp(cwd, () => pushArgv(tracking.branch, null), signal, NETWORK_GRACE_MS)
@@ -2130,8 +2204,10 @@ export class GitWorkbenchService extends TypertRemoteService {
    * agree at the root, so every method that carries a path runs there.
    * `repo-root.ts` tells the whole story, with the probes that caught it.
    */
-  private rootedDirOf(worktreePath: string | undefined, signal: AbortSignal): Promise<string> {
-    return rootedDir((dir, argv) => this.git(dir, argv, signal), this.cwdOf(worktreePath))
+  private async rootedDirOf(worktreePath: string | undefined, signal: AbortSignal): Promise<string> {
+    const cwd = await canonicalDirectory(this.cwdOf(worktreePath))
+    if (this.changes.isRepository(cwd)) return cwd
+    return canonicalDirectory(await rootedDir((dir, argv) => this.git(dir, argv, signal), cwd))
   }
 
   /**
@@ -2245,13 +2321,13 @@ async function mapPooled<T, R>(items: readonly T[], limit: number, task: (item: 
 
 /** The stats pass's untracked measures, cached by (mtimeMs, size) — see
  *  `untracked.ts` for why the poll must not re-read what has not changed. */
-const untrackedMeasures = new UntrackedMeasures(UNTRACKED_FILE_BYTE_CAP)
+const untrackedMeasures = new UntrackedMeasures(UNTRACKED_FILE_BYTE_CAP, 16_384)
 
 const untrackedIo: UntrackedIo = {
   stat: async path => {
     try {
       const info = await stat(path)
-      return { mtimeMs: info.mtimeMs, size: info.size }
+      return { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size }
     } catch {
       return null
     }
@@ -2287,9 +2363,9 @@ const untrackedIo: UntrackedIo = {
  * @param path - repository-relative file path.
  * @returns the file's line count, binary flag, and whether a diff may be built.
  */
-async function measureUntracked(root: string, path: string): Promise<UntrackedMeasure> {
+async function measureUntracked(root: string, path: string, fresh?: boolean): Promise<UntrackedMeasure> {
   try {
-    return await untrackedMeasures.measure(untrackedIo, resolveInside(root, path))
+    return await untrackedMeasures.measure(untrackedIo, resolveInside(root, path), fresh)
   } catch {
     // The contract one comment up says "never throws"; the lock can still
     // refuse a spelling this loop did not anticipate, and one odd filename
@@ -2391,6 +2467,22 @@ function emptyStats(worktreePath: string): WorkbenchStats {
     addedLines: 0, deletedLines: 0, addedFiles: 0, deletedFiles: 0, modifiedFiles: 0,
     files: [], diff: '', commits: [],
   }
+}
+
+function worktreeTotals(files: readonly GitFile[]) {
+  let addedLines = 0
+  let deletedLines = 0
+  let addedFiles = 0
+  let deletedFiles = 0
+  let modifiedFiles = 0
+  for (const file of files) {
+    addedLines += file.addedLines
+    deletedLines += file.deletedLines
+    if (file.status === 'added' || file.status === 'untracked') addedFiles++
+    else if (file.status === 'deleted') deletedFiles++
+    else modifiedFiles++
+  }
+  return { addedLines, deletedLines, addedFiles, deletedFiles, modifiedFiles }
 }
 
 function parseBranch(stdout: string): { ahead: number; behind: number } {

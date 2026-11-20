@@ -228,9 +228,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   scopeKey: string
   /** Refresh generation: a new one means the tree was re-read, so refetch. */
   gen: number
-  /** The drawer's polled view of this file's HEAD-diff; a CHANGE in it means
-   *  the drawer noticed the file move, so the pane refetches even between
-   *  refresh generations — this is how the poll reaches a dirty buffer. */
+  /** The working tree against HEAD, used if the selected layer cannot be rendered. */
   fallbackSegment: string
   fallbackLoading: boolean
   /** The open file is listed modified while its whole-file diff is empty —
@@ -314,11 +312,8 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   const editRef = useRef(edit)
   editRef.current = edit
 
-  // Switching tabs refetches: the two layers are different diffs of the same
-  // file, and neither is a transform of the other client-side. A change in the
-  // drawer's polled segment for this file refetches too — the poll's way of
-  // saying the file moved — which is what lets a change under a DIRTY buffer
-  // raise the banner within one poll interval instead of at the next refresh.
+  // Each layer has its own Git diff. A filesystem notification advances gen
+  // even when the file is still listed with the same line counts.
   //
   // Only a NEW file/layer/scope may blank the pane and disarm the editor; a
   // refetch of the same identity keeps the current payload on screen until the
@@ -354,7 +349,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
       })
       .catch(() => { if (alive && !editRef.current.armed) setFailed(true) })
     return () => { alive = false; ctrl.abort() }
-  }, [fetchSides, statsPath, path, layer, scopeKey, gen, fallbackSegment, refetch])
+  }, [fetchSides, statsPath, path, layer, scopeKey, gen, refetch])
 
   const lang = shikiLangOf(path)
   const shikiTheme = shikiThemeOf(palette)

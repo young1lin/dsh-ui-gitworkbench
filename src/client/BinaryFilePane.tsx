@@ -41,22 +41,23 @@ export function BinaryFilePane({ t, statsPath, path, source, gen, fetchFileImage
   // the previous commit's copy of this one — never lands on screen as the
   // current one.
   const key = source === null ? null : `${path}\x1f${imageSourceKey(source)}\x1f${gen}`
+  const rev = source?.kind === 'rev' ? source.rev : undefined
   const [shot, setShot] = useState<{ key: string; answer: FileImage | null } | null>(null)
 
   useEffect(() => {
-    if (key === null || source === null) return
+    if (key === null) return
     const ctrl = new AbortController()
     let alive = true
-    const ask = source.kind === 'worktree'
+    const ask = rev === undefined
       ? fetchFileImage(statsPath, path, ctrl.signal)
-      : fetchRevImage(statsPath, source.rev, path, ctrl.signal)
+      : fetchRevImage(statsPath, rev, path, ctrl.signal)
     ask
       .then(answer => { if (alive) setShot({ key, answer }) })
       // A host half older than this client has no such method; the sentence
       // the pane always had then stands.
       .catch(() => { if (alive) setShot({ key, answer: null }) })
     return () => { alive = false; ctrl.abort() }
-  }, [key, source, statsPath, path, fetchFileImage, fetchRevImage])
+  }, [key, rev, statsPath, path, fetchFileImage, fetchRevImage])
 
   const answer = shot !== null && shot.key === key ? shot.answer : null
   const asking = key !== null && (shot === null || shot.key !== key)

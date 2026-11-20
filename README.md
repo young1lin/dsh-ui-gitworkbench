@@ -157,7 +157,7 @@ export function apply(ctx) {
 - **插槽系统**：`ctx.slots.inject(key, cb)` 会在 `key` 插槽被声明后执行 `cb`；`cb` 里 `ctx.slots.register({name,id,order,inject}, Component)` 注册组件。可复用已有插槽（如本插件的 `conversation.session.header.actions`），也可用 `declare module '@deepseek-ai/dsh-client-ui-slots'` 声明合并新增插槽。
 - **组件 props**：`PropsRuntime<'conversation.session.header.actions'>` 提供 `sessionId`、`useSessions` 等；`inject` 工厂返回的对象（如 `fetchStats`）会作为 props 注入组件。**业务回调从 apply 作用域经 inject 工厂过到组件，绝不用全局 ctx**。
 - **拿 worktree 路径**：`useSessions(state => state.byId[sessionId]?.cwd)`——会话摘要自带 `cwd`。
-- **数据刷新**：挂载时拉一次 + 面板打开时轮询（空闲 15s、agent 运行中加密到 3s——运行中的会话正在改文件，等满 15s 看到的就是旧闻）+ 手动刷新按钮。**面板关着时另有一条便宜的绑定探针**（见 §6.0d）：只在 agent 运行中开表，走不 spawn git 的 `sessionWorktree`，发现绑定变了才补一次 `worktreeStatus`。
+- 工作树和 Git 元数据的实际写入触发刷新，包括子 agent、终端和外部编辑器产生的改动。状态卡、右栏和不同浏览器标签页共享宿主上的状态查询。打开工作台或分支菜单、窗口重新获得焦点、手动刷新和工作台写操作结束时也会重新读取（见 §6.0d）。
 
 ### 2.3 组件与样式（`GitWorkbenchPanel.tsx` + 功能组件 + `styles/*.css`）
 
@@ -187,17 +187,17 @@ export function apply(ctx) {
   - `worktreeEnter(sessionId, repoPath, name, branchName, signal)`——`repoRootOf` 解析仓库根；在 `<repoRoot>/.agents/worktrees/<name>` 创建（或复用）worktree、**分支 = branchName ?? 名字**（都不加强制前缀），写绑定；返回 `{ok, worktreePath, branch, hint}`，hint 教模型怎么用相对路径（会话 cwd 不可变）。`branchName` 是给斜杠分支留的口子：`feature/foo` 是合法 ref、却是 Windows 目录名拼不出的拼写，名字兼任分支时这类最通行的分支永远建不出来。它的校验按分支的规矩走（`isRefName` 加上 git 自己也会拒的 `.lock` 结尾、首尾点、`head` 大小写碰撞），**非法直接拒绝、绝不静默换名**——目录标签可以随机生成，分支名有语义；且只在全新创建时生效。复用判定走 **realpath**：目标目录已是注册 worktree（别的工具建的、或经 Junction 映射进来的，git 登记的是另一种拼写）→ 直接绑定并保留**它自己的分支**（显式传了不一致的 branchName 时 hint 注明未采用），不再 `worktree add`。
   - `worktreeExit(sessionId, remove, signal)`——解绑；`remove:true` 且树干净才 `git worktree remove`，脏树拒绝。
   - `worktreeStatus(sessionId, repoPath, signal)`——**有效绑定**（自有优先，否则沿谱系借最近绑定祖先；`bindingInherited` 标明是否借来）+ 仓库全部 worktree 列表。
-  - `sessionWorktree(sessionId, signal)`——`{worktreePath, name, inherited}`，只读绑定 JSON、零 git spawn；无自有绑定时借最近绑定祖先（`inherited:true`），连祖先也无绑定才是双 `null`。客户端轮询已改用 `worktreeStatus`（绑定+列表一次拿全），这个 RPC 保留作轻量单查。
+  - `sessionWorktree(sessionId, signal)` 返回 `{worktreePath, name, inherited}`。它只读绑定 JSON，无自有绑定时借最近绑定祖先（`inherited:true`），连祖先也无绑定才是双 `null`。工作台通过 `worktreeStatus` 同时读取绑定和列表，此 RPC 可用于轻量单查。
 - **绑定持久化** `~/.dsh/gitworkbench-worktree-bindings.json`（`{v:1, bindings:{<sessionId>:{repoRoot,worktreePath,name,enteredAt}}}`）。写法是**先写 `.tmp` 再 rename**（崩溃不留半截文件）；Windows 上 rename 可能 EPERM → 25/50/100/200/400ms 退避重试；所有 load→save 段落经 promise 队列互斥（`withBindings`），并发 enter/exit 不会互相覆盖。
 - **agent 工具**：同一份逻辑用 `ctx.tools.register(defineTool({...}))` 注册成 `worktree_enter/exit/status`，sessionId/cwd 取自 `exec.agent?.session`（**不接受**模型传参）——注册要点见 §6.10，schema 限制见 §6.11。
-- **客户端跟随**：`GitWorkbenchPanel` 每轮拉 stats 的同时拉 `worktreeStatus(sessionId, cwd)`（绑定 + 仓库全部 worktree 一次拿到，agent 在 dsh 外面建的 worktree 也会跟进列表）；有绑定 → 状态卡亮出绑定标记（树形图标；分支与徽标文字重名时省略后者）、stats 改传绑定的 worktree 绝对路径；面板头部的 worktree 选择器按分支列出所有源，**只切显示对象、不动绑定**。树的展开状态跨切换、跨轮询保留；选中在切换源时**有意重置**——旧 worktree 的路径不能漏进新树的选中（§6.0c）。
+- `GitWorkbenchPanel` 用 `worktreeStatus(sessionId, cwd)` 读取会话绑定和仓库工作树列表。有绑定时状态卡显示树形图标并读取绑定工作树的统计，分支与徽标同名时只显示分支。头部的工作树选择器按分支列出数据源，切换显示对象时保留绑定与树的展开状态，选中项从新工作树重新确定（§6.0c）。
 
 ### 2.5 写操作：暂存 / 提交 / 同步 / 撤回（`src/git-ops.ts` + `src/discard-ops.ts` + 宿主 9 个 `@Remote`）
 
 - **勾选就是 git 调用**：勾一个文件＝`git add -- <path>`，取消＝`git restore --staged -- <path>`，立即生效。argv 全部数组构造（无 shell，引号不是攻击面），路径一律放 `--` 之后并拒绝前导 `-`（文件可以合法叫 `-f`，位置参数传进去就成了选项）；全库没有 `--force`/`reset --hard`/`clean` 任何拼写——丢提交类操作需要的是专门的确认设计，不是碰巧排在旁边的按钮。
-- **点击即显、不丢点击**：勾选走乐观更新 + 队列（`stage-tree.ts` 的 `nextBatch` 按动作聚批，一次 drain 只发一个 git 调用——宿主一次调用 ~300ms，等它返回再画勾就是用户投诉的「超级卡」），120ms 内连点两下都会入队生效；轮询回包经 `settledTicks` 对账后落定。
+- **点击即显、不丢点击**：勾选走乐观更新 + 队列（`stage-tree.ts` 的 `nextBatch` 按动作聚批，一次 drain 只发一个 Git 调用），120ms 内连点两下都会入队生效；状态回包经 `settledTicks` 对账后落定。
 - **提交**：`commit(worktreePath, message, amend, signal)`——消息整段作一个 argv 元素传 `-m`（多行 body 是常态，拆分才是风险），绝不 `-a`：面板有自己的暂存区，全量扫进去等于让分区变成摆设。
-- **同步**：`syncStatus`（branch/upstream/ahead/behind + hasRemote，读 `git status` 而非 `rev-list --count`——「没配 upstream」和「与 upstream 齐平」的计数都是 0，只有前者决定 push 要不要 `--set-upstream`）、`fetch --prune`（远端删掉的分支别再算作待拉取）、`pull --ff-only/--rebase/--no-rebase`（模式永远显式：按钮写什么就跑什么，不读用户的 pull.rebase 配置）、`push`（绝不 force；无 upstream 时 `--set-upstream origin <branch>`；被拒归类为 `diverged`，答案是先 pull 而不是覆盖别人的工作）。
+- **同步**：`syncStatus` 读取当前符号引用、upstream 和远端配置，不扫描工作树。Ahead、behind 和 upstream 来自 Git 引用的跟踪信息。`fetch --prune` 删除过期远端引用。`pull --ff-only/--rebase/--no-rebase` 由按钮显式指定模式。`push` 在没有 upstream 时用 `--set-upstream origin <branch>`，被拒时可归类为 `diverged`。
 - **单文件撤回（IDEA 的 Rollback）**：`discardPlan` / `discardFile`，计划推导在 `src/discard-ops.ts`（纯函数）。语义与 IDEA 一致：**不问暂存与否**，索引与工作区一起回退——改过的还原、未提交过的删除、误删的找回、改名撤销；目录不提供这个手势。计划由 host 用**全树** `git status` 现场推导（git 靠「一删一增」配对才认出改名，带单文件 pathspec 的 status 只看到一半，会把「撤销改名」错读成「还原一个 + 删掉另一个」，见 §6.16）；弹窗措辞来自推导出的后果（找回已删文件是纯收益，不弹窗）；执行前重推一遍并核对后果一致，文件变了就什么都不做。危险拼法禁令同上且更严：只有 `git restore` 加单个 pathspec（`--` 之后），删除走文件系统但拒绝绝对路径 / 盘符 / UNC / `..` 并按解析后路径复查在工作区内——`tests/discard-ops.test.ts` 扫描本模块可产出的每条计划守这条线。
 - **失败要说人话**：`classifyFailure` 把 stderr/exit 归类为 auth / no-upstream / diverged / conflict / nothing-to-commit / dirty，原始文本随行返回——归类是提示，不替代证据。子进程环境关掉全部凭据提示（`GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、askpass 置空）：`stdin:'ignore'` 不会把交互提示变成错误，只会变成没人能回答的等待，而那等待挂在宿主进程里——一个过期的 token 就能挂死整个插件 30s。
 
@@ -220,11 +220,13 @@ harness-worktree/
   tsdown.config.ts          客户端 closure-factory bundle + CSS Modules 构建
   vitest.config.ts          排除 .agents/**，避免 worktree 副本重复收集测试
   src/
-    index.ts                GitWorkbenchService + 30 个 @Remote + worktree 三个 agent 工具
+    index.ts                GitWorkbenchService + worktree 三个 agent 工具
                             stats/fileDiff/fileSides/applyBlocks/writeChecked/blame/fileImage/revImage/commitStats/
                             commits/authors/repoTree/ignoredDir/compareRefs/sessionWorktree/worktreeEnter/worktreeExit/
                             worktreeStatus/styleGet/styleSet/syncStatus/stage/unstage/discardPlan/discardFile/
-                            commit/fetch/pull/push/switchBranch
+                            commit/fetch/pull/push/switchBranch/followChanges
+    repository-watch.ts     工作树、Git 元数据和绑定文件的共享事件监听
+    workbench-reads.ts      按工作树和事件版本共享宿主查询，控制并发和缓存
     atomic-json.ts          崩溃安全 JSON 写入（tmp+rename + Windows EPERM 退避）
     apply-blocks.ts         hunk patch 选择、正反向 apply 与 stale diff 防线
     blame.ts                porcelain blame 解析与路径/提交信息
@@ -320,15 +322,18 @@ git 会把 `/dev/null` 解析成仓库相对路径,报 `error: Could not access 
 ### 6.0b `git status --porcelain` 默认折叠未跟踪目录
 `?? .agents/` 一行代表整棵子树(曾导致 205 个文件只显示 3 行)。必须加 `--untracked-files=all` 逐文件枚举。
 
-### 6.0c 轮询不得重置 UI 状态
-15s 轮询每次返回**新的 `files` 数组引用**(内容相同)。若 `useEffect` 依赖该引用重置树的展开状态、或 bump gen 清按需 diff 缓存,用户就会看到"莫名其妙刷新、展开的目录缩回去"。规则:**树的展开状态提升到会话级组件**(轮询、关开面板都不丢);**gen 只在手动刷新时 bump**。
+### 6.0c 后台刷新保留界面状态
+即使内容相同，状态查询也会返回一个新的 `files` 数组。树的展开状态保存在会话组件中，后台刷新保留它。显式刷新和工作台写操作可以推进 `gen`，重新加载按需 diff。
 
-### 6.0d 关着的面板里，状态卡没有任何刷新路径
-dsh 的 `session.header.cwd` 终身不可变，所以 `worktree_enter` 之后 sessions store **一个字段都不动**。绑定只有一处会读——deps 是 `[sessionId, worktreePath, fetchWorktreeStatus, open]`——四个全不变；而 3/15s 轮询第一行就是 `if (!open) return`。合起来：面板关着时状态卡是**挂载那一刻的快照**，agent 进了 worktree 它还写着 `main`，点开面板（唯一能翻 `open` 的动作）才追上。一个指示器最不该有的性质。
+### 6.0d 按文件和 Git 事件刷新工作树状态
 
-补法是一条**探针**而不是一条轮询：`sessionWorktree` 只读绑定 JSON、不 spawn git，安静时每次就是一次文件读；只有它跟状态卡上的绑定对不上（`bindingChanged`，用 `samePath` 比路径——裸比会把一次分隔符差异变成每 3s 一对 `worktree list` + `branch`）才补一次完整 `worktreeStatus`，把徽标和选择器要的 worktree 列表一并带回来。开表窗口卡死（`probesClosedBinding`）：**面板关着 且 agent 在跑**。绑定只可能在一个 turn 里动（enter/exit 是 agent 工具），而这个面板挂在**每一个** session header 上，空闲会话连 timer 都不开；turn 短于一个间隔时，deps 里的 `agentRunning` 在 turn 结束时重跑 effect 兜底问一次。
+`followChanges` 通过 dsh 原生流传递宿主文件事件。监听按实际工作树和 Git 目录共享，关联工作树共享的 Git 引用也在监听范围内。工作树的实际写入涵盖子 agent、终端和外部编辑器，普通读取不触发查询。绑定文件另有通知，即使右栏收起，会话头也可重读继承的绑定。
 
-代价明摆着：**探针不看 agent 之外的改动**。探针经 RPC 直接改绑定（比如 `scripts/probe_worktree.py`）时 agent 没在跑，关着的状态卡就不会跟。这是选定的取舍，不是漏掉的分支。
+Windows 宿主用 Parcel 的预编译目录监听，只订阅文件名、目录名和写入相关的通知。打开监听不扫描现有文件，读取引起的访问时间更新不进入刷新链路。只变更远端跟踪引用时，宿主复用已确认的文件列表，只重算分支领先和落后的提交数。
+
+事件在宿主合并后发布。单工作树的自动统计至少相隔 1 秒，昂贵查询完成后按耗时留出空档，期间只保留一次补查。首次订阅、重连、重命名、索引或引用变化，以及路径不明确的大批事件会重新核对整树。对已知修改或未跟踪文件的明确写入，先按字面路径查询，结果无法安全合并时重新核对整树。当前 diff 命中路径时独立重读，增删计数相同也会更新。打开分支菜单、手动刷新和 Git 操作回包可直接查询。
+
+监听报错后有界重挂，恢复后重读当前状态。文件系统无法提供通知时，重新获得焦点或手动刷新仍可读 Git 状态并重试订阅。空闲时没有定时 Git 查询。
 
 ### 6.1 宿主半必须用 `tsc` 构建，不能用 tsdown
 tsdown/rolldown(oxc) **不会转译 stage-3 装饰器** `@Remote`——产物里会留下原始 `@Remote(...)`，Node 加载直接 SyntaxError。monorepo 里是先 `tsc -b` 转好再 tsdown 打包，所以没踩到。**树外必须自己用 tsc 产出 `lib/index.js`**（见 `tsconfig.json` + `package.json` 的 `bundle` 脚本）。
@@ -383,7 +388,7 @@ window.__ModuleLoader__.load({ id: "@young1lin/dsh-ui-gitworkbench", factory: (r
 
 ### 6.12 worktree 的 Windows 细节
 - **`git worktree remove` 保留分支**（exit 从不删 `<name>`——可能有未合并提交）。之后再 enter：`worktree add -b <branch> <dir>`（`<branch>` = branchName ?? 名字）会因分支已存在而失败 → 先 `rev-parse --verify --quiet refs/heads/<branch>` 探测，幸存则改用 `worktree add <dir> <branch>` **检出既有分支**（hint 注明 reused，提醒模型里面有旧提交）——这也是「目录叫 X、落在既有分支 Y」的通路。
-- **绑定文件的 rename 在 Windows 可能 EPERM**：页面 15s 轮询短暂持有读句柄/杀毒扫描，rename 撞上就 EPERM。做法：tmp + rename，EPERM 按 25/50/100/200/400ms 退避重试后再抛（见 `src/worktree.ts` 的 `saveBindings`）。
+- **绑定文件的 rename 在 Windows 可能 EPERM**：读句柄或杀毒扫描可能暂时阻止替换。`src/worktree.ts` 的 `saveBindings` 用临时文件加 rename，遇到 EPERM 按 25/50/100/200/400ms 退避。
 - **路径一律正斜杠规范化**：`rev-parse --show-toplevel` 的输出、porcelain 的 worktree path 都要做 `.replace(/\\/g,'/')` 再比对——宿主在 Windows 返回反斜杠，两边不统一就匹配不上（复用判定会失灵）。
 
 ### 6.13 宿主环境可能没有 git（PATH 缺失）
@@ -492,10 +497,9 @@ git 的两种「路径」只在仓库根相等：`git status --porcelain` 和 `g
 
 修法：所有带路径的 RPC 先解析一次仓库根（`rev-parse --show-toplevel`，纯模块
 `src/repo-root.ts` 的 `rootedDir`；不在仓库里则回落原目录，让调用方自己的 git 失败
-照旧冒出来），git 与文件读全部在根上做。`stats` 是轮询的，这次解析并进它已有的
-并行批次，墙钟零增加（status/numstat/rev-parse 本就 cwd 无关，仍跑在会话目录）；
-`commitStats` 把解析放在缓存探测之后，命中不多花 spawn。刻意**不缓存**解析结果：
-会话中途在子目录里 `git init`，下一次轮询就该认到新根。守卫两条：
+照旧冒出来），Git 与文件读都在根上做。`stats` 使用实际工作树根合并并发读，
+`commitStats` 在缓存探测之后才解析路径。重新解析路径可以识别会话开始后执行的
+`git init`。相应测试位于以下文件。
 `tests/repo-root.git.test.ts` 把 git 侧行为逐条钉死（子目录下 pathspec 匹配不到、
 `ls-tree` 剥前缀、`hash-object` 双前缀报错——git 哪天改了行为它会先叫）；
 `tests/host-rooted-paths.test.ts` 源码扫描钉布线（先剥注释；断言带 path 的 @Remote
@@ -555,7 +559,7 @@ Harness 的 `.titleCluster` 用 `overflow: clip` 加 `mask-image` 裁剪并渐�
 
 ### 6.31 原生停靠栏的标签保留、关闭保护与代码快照
 
-支持公开侧栏接口的 DSH 中，状态卡打开 `sidebar.right.pane.tab` 的 Git 工作台，保留原生分栏、浮动与全屏操作；侧栏能力不足时保留浮层入口。标签注册 `keepMounted: true`，切换标签、Session 或收起侧栏保留所选 worktree、查看位置和编辑缓冲。隐藏时停止重轮询、取消待插入事务，确认弹窗释放全局 Escape 监听。原生关闭通过 `registerCloseHandler` 接入未保存编辑确认；后台标签需要确认时先显示该标签，确认后的准入只覆盖这一次关闭。
+支持公开侧栏接口的 DSH 中，状态卡打开 `sidebar.right.pane.tab` 的 Git 工作台，保留原生分栏、浮动与全屏操作；侧栏能力不足时保留浮层入口。标签注册 `keepMounted: true`，切换标签、Session 或收起侧栏保留所选 worktree、查看位置和编辑缓冲。隐藏的标签停止订阅状态刷新通知并取消待插入事务，确认弹窗释放全局 Escape 监听。原生关闭通过 `registerCloseHandler` 接入未保存编辑确认；后台标签需要确认时先显示该标签，确认后的准入只覆盖这一次关闭。
 
 选中代码后使用「将选中代码添加到对话」图标；差异工具栏的图标引用当前块。引用携带所看仓库、路径、版本、列侧、行列范围和实际文本；差异块保留新旧范围及增删行，未保存编辑标记 `unsaved`。工作台通过 DSH 公开的输入来源 codec 序列化标签，通过 `userText` 规则和消息节点插槽渲染已发送引用。点击代码标签先尝试在保留的编辑器中恢复选区：仓库、路径、版本、暂存层及已捕获的内容身份必须一致，实际代码也必须匹配；旧侧仍定位旧侧，差异块核对两侧。从文件列表回跳会展开代码区，保留工具栏、未保存编辑和撤销历史。无法准确定位时才显示保存的只读快照，返回原编辑器继续操作。文件引用按对应 worktree 或冻结版本打开。以上操作保留草稿，不自动保存或发送。旧版绝对路径 mention 没有保存版本身份，只按该路径所属工作树打开。消息节点渲染需要提供该公开接口的 DSH 版本（在 0.2.2-rc.1 核实）。
 

@@ -37,6 +37,12 @@ function block(selector: string): string {
 }
 
 describe('native sidebar navigation', () => {
+  it('constrains the source button to the space left by the toolbar actions', () => {
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(code).toMatch(/\.dockSource > \.refPicker\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%/)
+    expect(code).toMatch(/\.refButton\.headerPicker\s*\{[^}]*max-width:\s*min\(100%,\s*\d+px\)/)
+  })
+
   it('gives the narrow file list the code space using container width', () => {
     const source = readFileSync(fileURLToPath(new URL('../src/client/styles/dock-layout.css', import.meta.url)), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
