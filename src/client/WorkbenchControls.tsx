@@ -13,7 +13,8 @@ import { WorktreeGlyph } from './WorktreeGlyph.tsx'
 import { SessionNameSettings } from './SessionNameSettings.tsx'
 import { useNameCopyMenu } from './NameCopyMenu.tsx'
 import type { WorkbenchKey } from './locales.ts'
-import type { BlockAsk, GitFile, GitOpFailure, GitOpName, GitOpPayload, GitOpResult, SyncStatus, Translate, WorktreeEntry } from './git-workbench-types.ts'
+import type { BlockAsk, GitFile, GitOpFailure, GitOpName, GitOpPayload, GitOpResult, SearchBranches, SyncStatus, Translate, WorktreeEntry } from './git-workbench-types.ts'
+import { useBranchSearch } from './use-branch-search.ts'
 import css from './GitWorkbenchPanel.module.css'
 
 const IMAGE_MAX_EDGE = 2560
@@ -603,7 +604,7 @@ export function useDismissable(open: boolean, setOpen: Dispatch<SetStateAction<b
  *  values), tied by this comment and the probe. */
 const ALL_REFS = '--all'
 
-export function RefPicker({ t, label, value, branches, worktreeBranches, truncated, onPick, allLabel }: {
+export function RefPicker({ t, label, value, branches, worktreeBranches, truncated, searchBranches, onPick, allLabel }: {
   t: Translate
   label: string
   value: string
@@ -612,6 +613,7 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
   worktreeBranches: readonly string[]
   /** Whether the host cut the branch list short. */
   truncated: boolean
+  searchBranches: SearchBranches
   onPick: (ref: string) => void
   /** When set, an "all branches" entry is offered above the list and shown for
    *  the {@link ALL_REFS} sentinel — the history picker's answer to "search
@@ -623,10 +625,14 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
   const rootRef = useDismissable(open, setOpen)
 
   const needle = query.trim().toLowerCase()
-  const matched = needle.length === 0 ? branches : branches.filter(ref => ref.toLowerCase().includes(needle))
-  const checkedOut = matched.filter(ref => worktreeBranches.includes(ref))
-  const rest = matched.filter(ref => !worktreeBranches.includes(ref))
-  const first = checkedOut[0] ?? rest[0]
+  const { result, pending, failed } = useBranchSearch(open, truncated, query, searchBranches)
+  const names = result?.branches ?? branches
+  const clipped = result?.branchesTruncated ?? truncated
+  const matched = needle.length === 0 ? names : names.filter(ref => ref.toLowerCase().includes(needle))
+  const held = new Set(result?.worktrees.map(entry => entry.branch) ?? worktreeBranches)
+  const checkedOut = matched.filter(ref => held.has(ref))
+  const rest = matched.filter(ref => !held.has(ref))
+  const first = matched.find(ref => ref.toLowerCase() === needle) ?? checkedOut[0] ?? rest[0]
 
   const choose = (ref: string): void => {
     onPick(ref)
@@ -670,7 +676,7 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
             value={query}
             placeholder={t('refSearch')}
             onChange={event => setQuery(event.target.value)}
-            onKeyDown={event => { if (event.key === 'Enter' && first !== undefined) choose(first) }}
+            onKeyDown={event => { if (event.key === 'Enter' && !pending && first !== undefined) choose(first) }}
           />
           <div className={css.refList} role="listbox" aria-label={label}>
             {allLabel !== undefined && (needle.length === 0 || allLabel.toLowerCase().includes(needle)) ? (
@@ -690,11 +696,13 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
             {checkedOut.map(ref => row(ref, true))}
             {checkedOut.length > 0 && rest.length > 0 ? <div className={css.refGroup}>{t('refBranches')}</div> : null}
             {rest.map(ref => row(ref, false))}
-            {matched.length === 0 && !(allLabel !== undefined && needle.length > 0 && allLabel.toLowerCase().includes(needle)) ? <div className={css.refEmpty}>{t('refNone')}</div> : null}
+            {!pending && !failed && matched.length === 0 && !(allLabel !== undefined && needle.length > 0 && allLabel.toLowerCase().includes(needle)) ? <div className={css.refEmpty}>{t('refNone')}</div> : null}
           </div>
           <div className={css.refFoot}>
-            {t('refCount', { shown: matched.length, total: branches.length })}
-            {truncated ? ` · ${t('refTruncated')}` : ''}
+            {pending ? t('refSearching') : failed ? t('refSearchFailed') : <>
+              {t('refCount', { shown: matched.length, total: names.length })}
+              {clipped ? ` · ${t(result ? 'refSearchTruncated' : 'refTruncated')}` : ''}
+            </>}
           </div>
         </div>
       ) : null}
@@ -708,11 +716,12 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
  * Both sides list the same refs — comparing a branch against itself is possible
  * to express and simply reports nothing, which is clearer than hiding it.
  */
-export function CompareBar({ t, branches, worktreeBranches, truncated, baseRef, headRef, onBaseRef, onHeadRef }: {
+export function CompareBar({ t, branches, worktreeBranches, truncated, searchBranches, baseRef, headRef, onBaseRef, onHeadRef }: {
   t: Translate
   branches: readonly string[]
   worktreeBranches: readonly string[]
   truncated: boolean
+  searchBranches: SearchBranches
   baseRef: string
   headRef: string
   onBaseRef: (ref: string) => void
@@ -723,13 +732,13 @@ export function CompareBar({ t, branches, worktreeBranches, truncated, baseRef, 
     <div className={css.compareBar}>
       <RefPicker
         t={t} label={t('compareBase')} value={baseRef}
-        branches={branches} worktreeBranches={worktreeBranches} truncated={truncated}
+        branches={branches} worktreeBranches={worktreeBranches} truncated={truncated} searchBranches={searchBranches}
         onPick={onBaseRef}
       />
       <span className={css.compareArrow}>→</span>
       <RefPicker
         t={t} label={t('compareHead')} value={headRef}
-        branches={branches} worktreeBranches={worktreeBranches} truncated={truncated}
+        branches={branches} worktreeBranches={worktreeBranches} truncated={truncated} searchBranches={searchBranches}
         onPick={onHeadRef}
       />
     </div>

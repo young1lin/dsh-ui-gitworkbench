@@ -4,7 +4,9 @@ import { switchRows, type SwitchRow } from './branch-switch.ts'
 import { Elided, useDismissable } from './WorkbenchControls.tsx'
 import { WorktreeGlyph } from './WorktreeGlyph.tsx'
 import { useNameCopyMenu } from './NameCopyMenu.tsx'
-import type { Translate, WorktreeEntry } from './git-workbench-types.ts'
+import { useBranchSearch } from './use-branch-search.ts'
+import { splitPath } from './worktree-view.ts'
+import type { SearchBranches, Translate, WorktreeEntry } from './git-workbench-types.ts'
 import css from './GitWorkbenchPanel.module.css'
 
 /**
@@ -37,7 +39,7 @@ function BranchGlyph(): ReactNode {
  * tracking branch when picked. Enter takes the first row that can be picked.
  * The rules live in `branch-switch.ts`, where they are tested.
  */
-export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktrees, current, busy, onPick }: {
+export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktrees, current, busy, onPick, searchBranches, onViewWorktree }: {
   t: Translate
   branches: readonly string[]
   remoteBranches: readonly string[]
@@ -48,15 +50,22 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
   current: string
   busy: boolean
   onPick: (row: SwitchRow) => void
+  searchBranches: SearchBranches
+  onViewWorktree: (path: string) => void
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const rootRef = useDismissable(open, setOpen)
   const copy = useNameCopyMenu(t)
 
-  const rows = switchRows(branches, remoteBranches, worktrees, current, query)
+  const { result, pending, failed } = useBranchSearch(open, truncated, query, searchBranches)
+  const localNames = result?.branches ?? branches
+  const remoteNames = result?.remoteBranches ?? remoteBranches
+  const clipped = result ? result.branchesTruncated || result.remoteBranchesTruncated : truncated
+  const rows = switchRows(localNames, remoteNames, result?.worktrees ?? worktrees, current, query)
   const pickable = (row: SwitchRow): boolean => !row.current && row.checkedOutAt === null
-  const first = rows.find(pickable)
+  const exact = rows.find(row => row.name === query.trim())
+  const first = exact ?? rows.find(pickable)
   const locals = rows.filter(row => row.track === null)
   const remotes = rows.filter(row => row.track !== null)
 
@@ -67,9 +76,10 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
     onPick(row)
   }
 
-  const item = (row: SwitchRow): ReactNode => (
+  const item = (row: SwitchRow): ReactNode => {
+    const holder = row.checkedOutAt
+    return <div key={row.name} className={css.switchRow}>
     <button
-      key={row.name}
       type="button"
       role="option"
       aria-selected={row.current}
@@ -83,7 +93,13 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
       <Elided text={row.name} className={css.refRowName} />
       {row.current ? <span className={css.wtCurrent}>●</span> : null}
     </button>
-  )
+    {holder !== null ? <button type="button" className={css.switchView}
+      title={t('switchHeldAt', { path: holder })}
+      onClick={() => { setOpen(false); setQuery(''); onViewWorktree(holder) }}>
+      {t('switchViewWorktree', { name: splitPath(holder).tail })}
+    </button> : null}
+    </div>
+  }
 
   return (
     <div className={css.refPicker} ref={rootRef}>
@@ -108,18 +124,20 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
             value={query}
             placeholder={t('refSearch')}
             onChange={event => setQuery(event.target.value)}
-            onKeyDown={event => { if (event.key === 'Enter' && first !== undefined) choose(first) }}
+            onKeyDown={event => { if (event.key === 'Enter' && !pending && first !== undefined) choose(first) }}
           />
           <div className={css.refList} role="listbox" aria-label={t('switchBranch')}>
             {locals.length > 0 && remotes.length > 0 ? <div className={css.refGroup}>{t('switchLocal')}</div> : null}
             {locals.map(item)}
             {remotes.length > 0 ? <div className={css.refGroup}>{t('switchRemote')}</div> : null}
             {remotes.map(item)}
-            {rows.length === 0 ? <div className={css.refEmpty}>{t('refNone')}</div> : null}
+            {!pending && !failed && rows.length === 0 ? <div className={css.refEmpty}>{t('refNone')}</div> : null}
           </div>
           <div className={css.refFoot}>
-            {t('refCount', { shown: rows.length, total: branches.length + remoteBranches.length })}
-            {truncated ? ` · ${t('refTruncated')}` : ''}
+            {pending ? t('refSearching') : failed ? t('refSearchFailed') : <>
+              {t('refCount', { shown: rows.length, total: localNames.length + remoteNames.length })}
+              {clipped ? ` · ${t(result ? 'refSearchTruncated' : 'refTruncated')}` : ''}
+            </>}
           </div>
         </div>
       ) : null}

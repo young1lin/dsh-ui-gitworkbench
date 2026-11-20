@@ -67,7 +67,7 @@ import { saveJsonAtomic } from './atomic-json.js'
 import { runWriteChecked, type WriteCheckedIo, type WriteResult } from './write-checked.js'
 import { CommitPayloadCache, cacheKey } from './commit-cache.js'
 import {
-  NETWORK_GRACE_MS, NON_INTERACTIVE_ENV, capBranches, capStderr, classifyFailure, clipDiff,
+  NETWORK_GRACE_MS, NON_INTERACTIVE_ENV, capBranches, capStderr, classifyFailure,
   commitArgv, countBufferLines, decodesAsUtf8, fetchArgv, isBinaryPrefix, isNoMergeBaseError,
   isSafePathArg, parseNameStatus, parseNumstat, parseStatus, parseTracking,
   pullArgv, pushArgv, pushRemote, remoteOnlyBranches, stageArgv, stageStateOf, switchArgv, unstageArgv,
@@ -114,7 +114,6 @@ export type { StyleEntry }
 export type { WriteResult }
 
 /** Cap the bundled unified diff so a huge change cannot blow the RPC response. */
-const DIFF_CHAR_CAP = 400_000
 /** How long a git run may take before it is aborted at all. Generous on
  *  purpose: an ordinary read is sub-second, a cold-cache status on a huge
  *  repository is seconds — the bound exists for the WEDGED run (a lock, a
@@ -155,9 +154,8 @@ const TREE_PATH_CAP = 50_000
  *  the tens; this is a reported fuse for a pathological ignore setup. */
 const IGNORED_PATH_CAP = 5_000
 /**
- * Most branch names sent to the browser. `worktreeStatus` is polled, so an
- * unbounded list would repeat on the wire every few seconds; the picker reports
- * the cut rather than quietly showing a short list.
+ * Maximum results sent per group. Search filters the repository's refs before
+ * applying the same cap as the recent-branch list.
  */
 const BRANCH_LIST_CAP = 500
 /** Commit change sets held per host process before the least recently used is dropped. */
@@ -473,6 +471,7 @@ export class GitWorkbenchService extends TypertRemoteService {
         error: { type: 'string' },
         binding: { oneOf: [{ type: 'null' }, { type: 'object', additionalProperties: true }] },
         bindingInherited: { type: 'boolean' },
+        bindingMissing: { type: 'boolean' },
         worktrees: { type: 'array', items: { type: 'object', additionalProperties: true } },
         branches: { type: 'array', items: { type: 'string' } },
         branchesTruncated: { type: 'boolean' },
@@ -687,7 +686,7 @@ export class GitWorkbenchService extends TypertRemoteService {
    * Plain-identifier params, signal last.
    */
   @Remote('fileDiff')
-  async fileDiff(worktreePath: string, path: string, commit: string | undefined, base: string | undefined, head: string | undefined, signal: AbortSignal): Promise<{ readonly diff: string }> {
+  async fileDiff(worktreePath: string, path: string, commit: string | undefined, base: string | undefined, head: string | undefined, signal: AbortSignal): Promise<{ readonly diff: string; readonly error?: string }> {
     if (typeof path !== 'string' || path.length === 0) return { diff: '' }
     // The repository root, not the session's directory: the pathspec below
     // is repository-relative, and git resolves pathspecs against the cwd —
@@ -697,13 +696,13 @@ export class GitWorkbenchService extends TypertRemoteService {
     const root = await this.rootedDirOf(worktreePath, signal)
     if (typeof base === 'string' && base.length > 0 && typeof head === 'string' && head.length > 0) {
       if (!isRefName(base) || !isRefName(head)) return { diff: '' }
-      const ranged = await this.git(root, ['diff', DIFF_CONTEXT_ARG, '--no-renames', `${base}...${head}`, '--', path], signal)
+      const ranged = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, '--no-renames', `${base}...${head}`, '--', path], signal)
       if (ranged.exitCode === 0) return { diff: ranged.stdout }
       // Unrelated histories have no merge base for `A...B` to diff from; the
       // two-tip diff still answers what differs, exactly as `compareRefs` does.
-      if (!isNoMergeBaseError(ranged.stderr)) return { diff: '' }
-      const tips = await this.git(root, ['diff', DIFF_CONTEXT_ARG, '--no-renames', base, head, '--', path], signal)
-      return { diff: tips.exitCode === 0 ? tips.stdout : '' }
+      if (!isNoMergeBaseError(ranged.stderr)) return { diff: '', error: ranged.stderr }
+      const tips = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, '--no-renames', base, head, '--', path], signal)
+      return tips.exitCode === 0 ? { diff: tips.stdout } : { diff: '', error: tips.stderr }
     }
     if (typeof commit === 'string' && commit.length > 0) {
       if (!COMMIT_HASH.test(commit)) return { diff: '' }
@@ -712,8 +711,8 @@ export class GitWorkbenchService extends TypertRemoteService {
       if (cached !== undefined) return { diff: cached }
       // `--first-parent` for the same reason as in `commitStats`: without it a
       // merge commit has no diff to show and the pane opens empty.
-      const shown = await this.git(root, ['show', commit, '--first-parent', '--format=', DIFF_CONTEXT_ARG, '--no-renames', '--', path], signal)
-      if (shown.exitCode !== 0) return { diff: '' }
+      const shown = await this.git(root, ['--literal-pathspecs', 'show', commit, '--first-parent', '--format=', DIFF_CONTEXT_ARG, '--no-renames', '--', path], signal)
+      if (shown.exitCode !== 0) return { diff: '', error: shown.stderr }
       // Belt and braces for the race where the signal fires as the read
       // settles: an answer nobody is waiting for anymore must not outlive the
       // request in a cache that never invalidates.
@@ -1169,11 +1168,7 @@ export class GitWorkbenchService extends TypertRemoteService {
     const cached = this.commitStatsCache.get(key)
     if (cached !== undefined) return cached
 
-    // Four independent reads of one immutable commit, so they run concurrently.
-    // A git spawn costs ~100ms on Windows and dominates the work itself, which
-    // made the sequential chain roughly four times slower than the data
-    // required. The cost is that a well-formed hash naming no object now spends
-    // four failed spawns where it used to stop after one.
+    // Read the file summary concurrently. fileDiff reads the selected patch.
     // `--first-parent` PINS what a MERGE shows. Older gits printed no diff
     // for a two-parent commit at all (there is no single "before"), so
     // selecting a merge used to open an empty pane; newer ones answer the
@@ -1187,15 +1182,15 @@ export class GitWorkbenchService extends TypertRemoteService {
     // (repo-root.ts). Resolved after the cache probe so a hit spawns
     // nothing.
     const root = await this.rootedDirOf(worktreePath, signal)
-    const [meta, numstat, nameStatus, patch] = await Promise.all([
+    const [meta, numstat, nameStatus] = await Promise.all([
       this.git(root, ['show', hash, '--no-patch', `--format=${LOG_FORMAT}`], signal),
       this.git(root, ['show', hash, '--first-parent', '--numstat', '--format=', '--no-renames'], signal),
       this.git(root, ['show', hash, '--first-parent', '--name-status', '--format=', '--no-renames'], signal),
-      this.git(root, ['show', hash, '--first-parent', '--format=', DIFF_CONTEXT_ARG, '--no-renames'], signal),
     ])
-    if (meta.exitCode !== 0) {
-      const detail = meta.stderr.length > 0 ? `: ${meta.stderr}` : ''
-      return { ...emptyStats(cwd), error: `git show failed (exit ${meta.exitCode})${detail}` }
+    const failed = [meta, numstat, nameStatus].find(result => result.exitCode !== 0)
+    if (failed !== undefined) {
+      const detail = failed.stderr.length > 0 ? `: ${failed.stderr}` : ''
+      return { ...emptyStats(cwd), error: `git show failed (exit ${failed.exitCode})${detail}` }
     }
     const commits = parseLog(meta.stdout)
     const files = parseNameStatus(nameStatus.stdout, parseNumstat(numstat.stdout))
@@ -1213,15 +1208,12 @@ export class GitWorkbenchService extends TypertRemoteService {
       else modifiedFiles += 1
     }
 
-    let diff = patch.stdout
-    diff = clipDiff(diff, DIFF_CHAR_CAP, '…[diff truncated]')
-
     const value: WorkbenchStats = {
       worktreePath: cwd, repoRoot: root,
       branch: commits[0]?.hash ?? hash.slice(0, 7),
       ahead: 0, behind: 0, detached: false,
       addedLines, deletedLines, addedFiles, deletedFiles, modifiedFiles,
-      files, diff, commits,
+      files, diff: '', commits,
     }
     // Only a successful read is stored. Caching the error payloads above would
     // pin a transient condition — an aborted signal, a repository mid-fetch —
@@ -1465,16 +1457,15 @@ export class GitWorkbenchService extends TypertRemoteService {
     }
     const diffNumstat = (args: readonly string[]) => this.git(cwd, ['diff', '--numstat', '--no-renames', ...args], signal)
     const diffNameStatus = (args: readonly string[]) => this.git(cwd, ['diff', '--name-status', '--no-renames', ...args], signal)
-    const diffPatch = (args: readonly string[]) => this.git(cwd, ['diff', DIFF_CONTEXT_ARG, '--no-renames', ...args], signal)
-    const [numstat, nameStatus, patch, log] = await Promise.all([
+    const [numstat, nameStatus, log] = await Promise.all([
       diffNumstat([frozen.base, frozen.head]),
       diffNameStatus([frozen.base, frozen.head]),
-      diffPatch([frozen.base, frozen.head]),
       this.git(cwd, ['log', `-${HISTORY_COMMITS}`, `--pretty=format:${LOG_FORMAT}`, `${frozen.tipBase}..${frozen.head}`], signal),
     ])
-    if (numstat.exitCode !== 0) {
-      const detail = numstat.stderr.length > 0 ? `: ${numstat.stderr}` : ''
-      return { ...emptyStats(cwd), error: `git diff failed (exit ${numstat.exitCode})${detail}` }
+    const failed = [numstat, nameStatus, log].find(result => result.exitCode !== 0)
+    if (failed !== undefined) {
+      const detail = failed.stderr.length > 0 ? `: ${failed.stderr}` : ''
+      return { ...emptyStats(cwd), error: `comparison failed (exit ${failed.exitCode})${detail}` }
     }
     const files = parseNameStatus(nameStatus.stdout, parseNumstat(numstat.stdout))
 
@@ -1491,15 +1482,12 @@ export class GitWorkbenchService extends TypertRemoteService {
       else modifiedFiles += 1
     }
 
-    let diff = patch.stdout
-    diff = clipDiff(diff, DIFF_CHAR_CAP, '…[diff truncated]')
-
     return {
       worktreePath: cwd, repoRoot: root, branch: range,
       referenceRange: { base: frozen.base, head: frozen.head },
       ahead: 0, behind: 0, detached: false,
       addedLines, deletedLines, addedFiles, deletedFiles, modifiedFiles,
-      files, diff, commits: parseLog(log.stdout),
+      files, diff: '', commits: parseLog(log.stdout),
     }
   }
 
@@ -1707,13 +1695,14 @@ export class GitWorkbenchService extends TypertRemoteService {
    * the list spells it, for a session opened at a subdirectory.
    */
   @Remote('worktreeStatus')
-  async worktreeStatus(sessionId: string, repoPath: string, fresh: boolean | undefined, signal: AbortSignal): Promise<{ binding: WorktreeBinding | null; bindingInherited: boolean; worktrees: WorktreeEntry[]; branches: string[]; branchesTruncated: boolean; remoteBranches: string[]; remoteBranchesTruncated: boolean; mainWorktreePath: string | null; repoRoot: string | null }> {
+  async worktreeStatus(sessionId: string, repoPath: string, fresh: boolean | undefined, signal: AbortSignal): Promise<{ binding: WorktreeBinding | null; bindingInherited: boolean; bindingMissing: boolean; worktrees: WorktreeEntry[]; branches: string[]; branchesTruncated: boolean; remoteBranches: string[]; remoteBranchesTruncated: boolean; mainWorktreePath: string | null; repoRoot: string | null }> {
     const file = await this.bindingsIo().load()
     const effective = typeof sessionId === 'string' && sessionId.length > 0
       ? resolveEffectiveBinding(sessionId, this.parentOf, id => file.bindings[id])
       : undefined
     const binding = effective?.binding ?? null
     const bindingInherited = effective?.inherited ?? false
+    const bindingMissing = binding !== null && await this.missingBindingDirectory(binding.worktreePath)
     // Unbound: list the CALLER's repo. Falling back to the host's launch directory
     // would answer about whatever directory dsh was started in, not this session's.
     const caller = typeof repoPath === 'string' && repoPath.length > 0 ? repoPath.replace(/\\/g, '/') : process.cwd()
@@ -1721,13 +1710,51 @@ export class GitWorkbenchService extends TypertRemoteService {
     const directory = await canonicalDirectory(cwd)
     const resolved = this.changes.isRepository(directory) ? directory : await this.repoRootOf(cwd, signal)
     const root = resolved === null ? null : await canonicalDirectory(resolved)
-    if (root === null) return { binding, bindingInherited, worktrees: [], branches: [], branchesTruncated: false, remoteBranches: [], remoteBranchesTruncated: false, mainWorktreePath: null, repoRoot: null }
+    if (root === null) return { binding, bindingInherited, bindingMissing, worktrees: [], branches: [], branchesTruncated: false, remoteBranches: [], remoteBranchesTruncated: false, mainWorktreePath: null, repoRoot: null }
     const { complete: _complete, ...branchesList } = await this.branchReads.get(root, () => this.changes.version(root, true), fresh !== false, signal,
       lifetime => this.readRepositoryBranches(root, lifetime))
-    return { binding, bindingInherited, ...branchesList, repoRoot: root }
+    return { binding, bindingInherited, bindingMissing, ...branchesList, repoRoot: root }
   }
 
-  private async readRepositoryBranches(root: string, signal: AbortSignal): Promise<RepositoryBranches> {
+  @Remote('clearMissingWorktreeBinding')
+  async clearMissingWorktreeBinding(sessionId: string, expectedPath: string, enteredAt: string, signal: AbortSignal): Promise<boolean> {
+    if (typeof sessionId !== 'string' || typeof expectedPath !== 'string') return false
+    return this.withBindings(async io => {
+      const file = await io.load()
+      const binding = Object.hasOwn(file.bindings, sessionId) ? file.bindings[sessionId] : undefined
+      if (binding?.worktreePath !== expectedPath || binding.enteredAt !== enteredAt
+        || !await this.missingBindingDirectory(expectedPath)) return false
+      signal.throwIfAborted()
+      delete file.bindings[sessionId]
+      await io.save(file)
+      this.bindingMirror.delete(sessionId)
+      this.changes.bindingsChanged()
+      return true
+    })
+  }
+
+  private async missingBindingDirectory(path: string): Promise<boolean> {
+    try {
+      return !(await stat(path)).isDirectory()
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      return code === 'ENOENT' || code === 'ENOTDIR'
+    }
+  }
+
+  @Remote('searchBranches')
+  async searchBranches(worktreePath: string, query: string, signal: AbortSignal): Promise<RepositoryBranches | null> {
+    if (typeof query !== 'string') return null
+    const needle = query.trim()
+    if (needle === '') return null
+    const root = await this.rootedDirOf(worktreePath, signal)
+    const key = JSON.stringify([root, needle])
+    const result = await this.branchReads.get(key, () => this.changes.version(root, true), false, signal,
+      lifetime => this.readRepositoryBranches(root, lifetime, needle))
+    return result.complete ? result : null
+  }
+
+  private async readRepositoryBranches(root: string, signal: AbortSignal, query = ''): Promise<RepositoryBranches> {
     const [listed, named, remote] = await Promise.all([
       this.git(root, ['worktree', 'list', '--porcelain'], signal),
       this.git(root, ['branch', '--sort=-committerdate', '--format=%(refname:short)'], signal),
@@ -1735,10 +1762,18 @@ export class GitWorkbenchService extends TypertRemoteService {
     ])
     const names = (stdout: string): string[] => stdout.split('\n').map(line => line.trim()).filter(line => line.length > 0)
     const all = names(named.stdout)
-    const { branches, branchesTruncated } = capBranches(all, BRANCH_LIST_CAP)
+    const matches = (refs: readonly string[]): readonly string[] => {
+      if (query === '') return refs
+      const needle = query.toLowerCase()
+      const filtered = refs.filter(ref => ref.toLowerCase().includes(needle))
+      const exact = filtered.indexOf(query)
+      if (exact > 0) filtered.unshift(...filtered.splice(exact, 1))
+      return filtered
+    }
+    const { branches, branchesTruncated } = capBranches(matches(all), BRANCH_LIST_CAP)
     // Filtered against EVERY local branch, not the capped list: a remote
     // branch whose local twin fell past the cap is still not remote-only.
-    const remoteOnly = capBranches(remoteOnlyBranches(names(remote.stdout), all), BRANCH_LIST_CAP)
+    const remoteOnly = capBranches(matches(remoteOnlyBranches(names(remote.stdout), all)), BRANCH_LIST_CAP)
     return {
       worktrees: parseWorktreeList(listed.stdout),
       branches,

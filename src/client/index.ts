@@ -44,6 +44,7 @@ import type { LogFilter } from '../log-filter.ts'
 import type { AuthorEntry } from '../shortlog.ts'
 import { en, zh } from './locales.ts'
 import type { ReferenceBridge, ReferenceInput } from './file-reference.ts'
+import type { BranchSearchResult } from './git-workbench-types.ts'
 import type { FileReference, ReferenceRequest } from '../reference-contract.ts'
 import { ReferenceNavigation } from './reference-navigation.ts'
 import { WorkbenchReferenceChip } from './WorkbenchReferenceChip.tsx'
@@ -161,8 +162,10 @@ export function apply(ctx: ClientContext): void {
               },
             },
             signal,
-          ) as { ok: true; value: { diff: string } } | { ok: false; error: { message?: string } }
-          return result.ok ? result.value.diff : ''
+          ) as { ok: true; value: { diff: string; error?: string } } | { ok: false; error: { message?: string } }
+          if (!result.ok) throw new Error(result.error.message)
+          if (result.value.error !== undefined) throw new Error(result.value.error)
+          return result.value.diff
         },
         // One commit's change set, in the same shape as `stats` — the drawer's tree and
         // diff panes render it through the same code path as the working tree.
@@ -305,7 +308,19 @@ export function apply(ctx: ClientContext): void {
             { args: { worktreePath: worktreePath ?? '', base, head } },
             signal,
           ) as { ok: true; value: WorkbenchStats } | { ok: false; error: { message?: string } }
+          if (!result.ok) throw new Error(result.error.message)
+          return result.value
+        },
+        searchBranches: async (worktreePath: string | undefined, query: string, signal: AbortSignal): Promise<BranchSearchResult | null> => {
+          const result = await connection.rpc.call('/api', 'gitWorkbench/searchBranches',
+            { args: { worktreePath: worktreePath ?? '', query } }, signal) as
+            { ok: true; value: BranchSearchResult | null } | { ok: false }
           return result.ok ? result.value : null
+        },
+        clearMissingWorktreeBinding: async (sessionId: string, expectedPath: string, enteredAt: string, signal: AbortSignal): Promise<boolean> => {
+          const result = await connection.rpc.call('/api', 'gitWorkbench/clearMissingWorktreeBinding',
+            { args: { sessionId, expectedPath, enteredAt } }, signal) as { ok: true; value: boolean } | { ok: false }
+          return result.ok && result.value
         },
         // The session's binding plus EVERY worktree of the surrounding repository.
         // Refreshed with the stats so the chip follows enter/exit tool calls.

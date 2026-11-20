@@ -7,7 +7,7 @@
 ## Quick Index
 - Core entry: RPC `gitWorkbench/worktreeEnter/Exit/Status/sessionWorktree` + agent 工具 `worktree_enter/exit/status`（`defineTool`）
 - Core state: `~/.dsh/gitworkbench-worktree-bindings.json`（`{v:1, bindings{sessionId}}`）
-- High-risk spots: dangling binding（目录被删 → stats ENOENT → 芯片整体隐藏且无因可见）
+- High-risk spots: 工作树目录缺失时，解除绑定前重新核对会话、自有绑定、目录和绑定时间。
 
 ## Business Overview
 EnterWorktree 式体验但不改 dsh 本体：模型在会话里调工具，在 `<repoRoot>/.agents/worktrees/<name>` 创建真 git worktree（分支 = branchName ?? 名字，两者都不加前缀），会话绑定它；芯片亮树形图标，抽屉头部选择器按分支列出全部 worktree（只切显示、不动绑定；行内只列分支名，完整路径退到 hover 的 `title` 上给长名让位）。
@@ -47,7 +47,7 @@ flowchart TD
 `~/.dsh/gitworkbench-worktree-bindings.json`；绑定字段 `repoRoot/worktreePath/name/enteredAt/baseCommit?`（baseCommit 可选：旧绑定无此字段仍有效）
 
 ## Potential Pitfalls
-- dangling binding：宿主无目录存在性守卫（审计 F8，已知未修）——恢复法见 handoff §4.2：`gitWorkbench/worktreeExit {remove:false}` 清绑定
+- `worktreeStatus.bindingMissing` 表示绑定目录缺失。会话入口保留，面板可重试或调用 `clearMissingWorktreeBinding`。该 RPC 在绑定写入队列内重新核对目录状态及绑定身份，只清除调用会话的自有绑定。继承会话提示从父会话解除。
 - `spawn git ENOENT` 在 Node 里也意味着 **cwd 不存在**（不只是 git 缺失）
 - 探针驱动绑定时必须选安静会话，绝不绑正在使用的会话
 

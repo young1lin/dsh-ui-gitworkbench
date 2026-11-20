@@ -45,7 +45,8 @@ flowchart LR
 ## Business Rules
 - **git 一律跑在仓库根，不是会话打开的目录**：抽屉里的 path 全是仓库根相对（porcelain status / `--numstat` 无论在哪运行都这么输出），而 pathspec、`:path`、`hash-object` 参数、`ls-tree` 清单、`join(dir, path)` 全相对运行目录解析——两者只在根相等。带路径的 RPC 先 `rootedDirOf`（`src/repo-root.ts` 的 `rootedDir`，`rev-parse --show-toplevel`，非仓库回落原目录）再跑 git；`stats` 把解析并进并行批次并作为 `repoRoot` 返回（分支切换器的门拿它与 `mainWorktreePath` 比）；`commitStats` 与 `compareRefs` 的成功结果也返回 `repoRoot`，错误形状省略该键。`commitStats` 在缓存探测之后解析根。不缓存解析：子目录里中途 `git init`，下次轮询认新根。守卫：`tests/repo-root.git.test.ts`（git 侧契约）+ `tests/host-rooted-paths.test.ts`（源码扫描布线，已变异测试）（README §6.22）
 - 读取状态会返回新的文件数组。树展开状态保存在会话级组件，后台刷新沿用当前 gen（README §6.0c）。
-- diff 双上限：整体 `DIFF_CHAR_CAP` 400KB、untracked 合成段 `UNTRACKED_TOTAL_CHAR_CAP` 160KB；单 untracked >1MB 只计数
+- 历史和对比的 `commitStats`、`compareRefs` 返回文件清单、计数和版本身份。选择文件后，`fileDiff` 按路径读取提交或冻结的对比范围。未跟踪文件的合成段总量上限仍为 `UNTRACKED_TOTAL_CHAR_CAP` 160KB，单文件 >1MB 先只计数。
+- 分支菜单按最近提交加载候选。候选截断时，`searchBranches` 先在完整引用列表匹配，再限制返回条数。分支占用取搜索时的工作树列表，查看对应工作树只切换显示来源。
 - 词级高亮 = 相邻 −/+ 行 token LCS（`attachWordRanges`，>200k 单元格退化整行）；语法色 = Shiki 本地包（`highlight.ts`，语法按需分包）
 - **side-by-side 两列用整文件 pass，不用逐行 re-lex**：每列即整文件（`-U1000000` 单 hunk），`highlightWindow` 的 re-lex 是 unified diff 的重建规则，误用会把块注释无星号续行的散文涂成关键字；两列与编辑器统一 `highlightRange`（左右列缓存键分开）。Shiki 按 `\r?\n` 切分，CRLF 的 CR 不进 token，`runsOf` 把丢掉的尾部补回最后一个 run（一行的 runs 必须拼回该行）。守卫用 AST 提取调用名（`tests/side-pane-syntax.test.ts`，README §6.24）
 - **回车必须画出来**（`cr-mark.ts`）：diff 行文本原样携带 CR 字节（按块暂存/撤回的 patch 往返需要它），而浏览器对 CR 不着墨——只改行尾的变更两侧渲染成一模一样的文本。渲染时在每个 CR 处画 U+240D `␍`：side pane 逐个交错（它没有按字符偏移定位的浮层）；unified 只画行尾（词级范围是行内字符偏移，行中插字形会推偏它们）。无 CR 的行只多付一次 `includes`。编辑仍拒绝 CRLF（`armRefusal`），两条拒绝提示（`crlfNotice`/`fileReadOnlyCrlf`）都建议统一成 LF

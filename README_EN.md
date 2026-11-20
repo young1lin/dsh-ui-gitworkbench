@@ -85,6 +85,8 @@ pnpm bundle         # tsc (host half: lib/index.js) + tsdown (client half: lib/c
 
 The plugin has two halves with different feedback loops: the host half (`src/index.ts` and friends) is a `TypertRemoteService` exposing the RPCs behind every view, and must be rebuilt and followed by a dsh restart; the client half (`src/client/**`) is a closure-factory bundle that the web server re-reads from disk on every request, so a rebuild plus a browser refresh is enough. Pure logic lives in React-free modules so vitest can load it directly.
 
+The Windows smoke workflow installs the npm tarball with pnpm and exercises its host and client in a temporary Git repository. It checks refresh after an external write, copying an occupied branch without checking it out, and opening a commit's file list before loading its diff.
+
 Releases are tag-driven: pushing a `vX.Y.Z` tag runs the CI checks and publishes to npm through OIDC trusted publishing — no npm token anywhere. The full runbook (first manual publish, trusted-publisher setup, why the tarball carries no sourcemap) lives in the Chinese README's maintainer section.
 
 ## Known limits

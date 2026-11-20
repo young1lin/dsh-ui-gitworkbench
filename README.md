@@ -607,7 +607,9 @@ Harness 的 `.titleCluster` 用 `overflow: clip` 加 `mask-image` 裁剪并渐�
 - 「此次变更」= **工作区相对 HEAD 的未提交改动**（`git diff HEAD` + `git status --untracked-files=all`）。行数:tracked 来自 `--numstat`,untracked 来自宿主合成时的精确行数统计。
 - 未跟踪文件:宿主 `fs.readFile` 合成 diff 段(见 §6.0),单文件 >1MB 只计数不合 diff;随包总量上限 160KB,超出部分点击时走 `gitWorkbench/fileDiff` RPC **按需加载**(tracked 用 `git diff HEAD -- <path>`)。
 - 二进制判定:numstat 的 `-` 计数,或未跟踪文件前 8KB 含 NUL 字节。二进制文件不计行数；字节嗅探为图片（8 种浏览器能画的格式）的直接显示——变更页读工作区、删除的读 HEAD；历史页读该提交、删除的读第一父提交；对比页读 head、删除的读 base（`image-source.ts`）——其余显示占位。
-- diff 文本总量上限 400 KB（`DIFF_CHAR_CAP`），超出截断。
+- 历史和对比先读文件清单与行数。打开文本文件时用 `fileDiff` 读取单文件差异。历史使用提交及其第一父提交，对比使用生成清单时冻结的两端 SHA。
+- 分支菜单默认加载最近的分支。列表超过上限时，输入关键词会搜索仓库的全部分支。已被其他工作树占用的分支可以直接打开对应工作树。
+- 会话仍可打开不可用的工作树以查看错误和重试。宿主确认目录缺失后，可以解除本会话自己的绑定。这个操作只更新会话绑定。
 - 环境**卡**（非状态卡）常驻会话头:branch/detached + ↑↓ ahead-behind + `+N −M 文件数`。
 - 左侧为**可折叠文件树**:目录节点带文件数徽章与聚合 +N/−N;>12 文件的目录默认折叠;「展开全部/收起全部」;选中文件自动展开祖先链;展开状态会话级持久(见 §6.0c)。
 - 词级高亮 = 相邻 −/+ 行按 token LCS 对齐(`diff-model.ts`),行底色之上叠加强调色;语法着色 = **Shiki**(`highlight.ts`:本地包、Oniguruma WASM 引擎（内联进包、异步实例化，抽屉一打开就预热）、语言包以动态 import 惰性初始化,但 `inlineDynamicImports` 把它们全部内联进单文件 bundle——按需求值、不按需下载)——`lib/client.js` 2.9MB(gzip 600kB)的主因即它。bundle 纯度门禁的是 `@deepseek-ai/*` 的**值导入**(运行时由 profile 提供),不是第三方库;早期「正则单遍扫描」的实现已被替换。

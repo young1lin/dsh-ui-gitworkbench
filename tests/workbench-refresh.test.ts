@@ -60,6 +60,8 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
   let text = 'first_revision'
   let ahead = initialAhead
   let binding: WorktreeBinding | null = null
+  let bindingMissing = false
+  let bindingInherited = false
   let visible = true
   const statsQuery = new WorkbenchQuery<WorkbenchStats>()
   const worktreeQuery = new WorkbenchQuery<WorktreeStatus>()
@@ -71,11 +73,18 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
   const openDock = vi.fn(() => true)
   const fetchStats = vi.fn<WorkbenchProps['fetchStats']>(async root => stats(files, ahead, root))
   const fetchWorktreeStatus = vi.fn<WorkbenchProps['fetchWorktreeStatus']>(async () => ({
-    binding, branches: [branch, heldBranch, 'free-branch'], branchesTruncated: false, remoteBranches: [], remoteBranchesTruncated: false,
+    binding, bindingMissing, bindingInherited, branches: [branch, heldBranch, 'free-branch'], branchesTruncated: false, remoteBranches: [], remoteBranchesTruncated: false,
     mainWorktreePath: path, repoRoot: path, worktrees: [{ path, branch, head: 'abc123' }, { path: otherRoot, branch: heldBranch, head: 'def456' }],
   }))
   const fetchCommits = vi.fn<WorkbenchProps['fetchCommits']>(async () => ({ commits: [], hasMore: false }))
   const fetchCommitStats = vi.fn<WorkbenchProps['fetchCommitStats']>(async () => null)
+  const fetchCompare = vi.fn<WorkbenchProps['fetchCompare']>(async () => null)
+  const searchBranches = vi.fn<WorkbenchProps['searchBranches']>(async () => null)
+  const clearMissingWorktreeBinding = vi.fn<WorkbenchProps['clearMissingWorktreeBinding']>(async () => {
+    binding = null
+    bindingMissing = false
+    return true
+  })
   const fetchFileDiff = vi.fn<WorkbenchProps['fetchFileDiff']>(async () => '')
   const runGitOp = vi.fn<WorkbenchProps['runGitOp']>(async op => {
     if (op === 'discardFile') files = []
@@ -98,7 +107,8 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
     reopenChanges, fetchStats, runGitOp, fetchWorktreeStatus,
     fetchDiscardPlan: async () => ({ kind: 'plan', plan: { effect: 'restore', irreversible: true } }),
     fetchSync: async () => ({ branch, ahead, behind: 0, upstream: `origin/${branch}`, hasRemote: true, detached: false }),
-    fetchStyle: async () => null, fetchCommits, fetchCommitStats, fetchFileDiff, fetchFileSides,
+    fetchStyle: async () => null, fetchCommits, fetchCommitStats, fetchCompare, searchBranches, clearMissingWorktreeBinding,
+    fetchFileDiff, fetchFileSides,
   } as WorkbenchProps
   const render = () => act(async () => {
     root.render(createElement('div', null,
@@ -107,11 +117,16 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
     ))
   })
   return {
-    fetchStats, fetchWorktreeStatus, fetchCommits, fetchCommitStats, fetchFileDiff, fetchFileSides, openDock, reopenChanges, runGitOp, render, emit, change,
+    fetchStats, fetchWorktreeStatus, fetchCommits, fetchCommitStats, fetchCompare, searchBranches, clearMissingWorktreeBinding,
+    fetchFileDiff, fetchFileSides, openDock, reopenChanges, runGitOp, render, emit, change,
     start: async () => { await render(); await advance() },
     setText: (next: string) => { text = next },
     setFiles: (...next: GitFile[]) => { files = next },
-    setBinding: (next: WorktreeBinding) => { binding = next },
+    setBinding: (next: WorktreeBinding, missing = false, inherited = false) => {
+      binding = next
+      bindingMissing = missing
+      bindingInherited = inherited
+    },
     setVisible: (next: boolean) => { visible = next; return render() },
   }
 }
@@ -362,4 +377,82 @@ it('lets an occupied branch be copied while preventing checkout from the main wo
   expect(app.runGitOp).not.toHaveBeenCalled()
   await click(buttonNamed(switcher, 'free-branch'))
   expect(app.runGitOp).toHaveBeenCalledExactlyOnceWith('switchBranch', path, { branch: 'free-branch' }, expect.any(AbortSignal))
+})
+
+async function openCompare() {
+  await openMenu(en.tabsLabel)
+  await click(Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'))
+    .find(item => item.textContent === en.tabCompare)!)
+}
+
+it.each(['missing reply', 'Git failure', 'transport failure'])('shows a retryable comparison error for %s', async kind => {
+  const app = fixture()
+  if (kind === 'Git failure') app.fetchCompare.mockResolvedValueOnce({ ...stats([]), error: 'revision no longer exists' })
+  if (kind === 'transport failure') app.fetchCompare.mockRejectedValueOnce(new Error('connection lost'))
+  await app.start()
+  await openCompare()
+
+  const alert = document.querySelector('#workbench [role="alert"]')!
+  expect(alert.textContent).toContain(en.compareFailed)
+  expect(content('workbench')).not.toContain('found no differences')
+  expect(content('workbench')).not.toContain(en.loadingCompare)
+
+  const range = { base: 'a'.repeat(40), head: 'b'.repeat(40) }
+  app.fetchCompare.mockResolvedValue({ ...stats([main]), referenceRange: range })
+  await click(buttonNamed(alert, en.retryRead))
+  expect(content('workbench')).toContain(main.path)
+  expect(app.fetchFileDiff).not.toHaveBeenCalled()
+  expect(document.querySelector('#workbench [data-gs-part="diff"]')).toBeNull()
+  const file = Array.from(document.querySelectorAll<HTMLButtonElement>('#workbench [data-gs-part="tree"] button'))
+    .find(button => button.textContent?.includes(main.path))!
+  await click(file)
+  expect(app.fetchFileDiff).toHaveBeenCalledWith(path, main.path, undefined, range, expect.any(AbortSignal))
+})
+
+it.each([false, true])('preserves a missing worktree entry and applies recovery permissions (inherited=%s)', async inherited => {
+  const app = fixture()
+  const binding = { repoRoot: path, worktreePath: otherRoot, name: 'other', enteredAt: '2026-11-19T00:00:00Z' }
+  app.setBinding(binding, true, inherited)
+  app.fetchStats.mockImplementation(async root => root === otherRoot
+    ? { ...stats([], 0, otherRoot), branch: '', error: 'missing directory' }
+    : stats([], 0, root))
+  await app.start()
+  expect(content('summary')).toContain(en.worktreeUnavailable)
+  expect(document.querySelector('#workbench [role="alert"]')?.textContent).toContain(otherRoot)
+  const clearBinding = buttonNamed(document, en.worktreeClearMissing)
+  if (inherited) {
+    expect(clearBinding).toBeUndefined()
+    expect(content('workbench')).toContain(en.worktreeMissingInherited)
+  } else {
+    await click(clearBinding)
+    await advance()
+    expect(app.clearMissingWorktreeBinding).toHaveBeenCalledWith('session-a', otherRoot, binding.enteredAt, expect.any(AbortSignal))
+    expect(content('summary')).not.toContain(en.worktreeUnavailable)
+  }
+  expect(app.runGitOp).not.toHaveBeenCalled()
+})
+
+it('searches beyond the shortlist and can view the worktree of an occupied branch', async () => {
+  const app = fixture()
+  const worktrees = [{ path, branch, head: 'abc123' }, { path: otherRoot, branch: heldBranch, head: 'def456' }]
+  const names = { branches: [branch], remoteBranches: [], branchesTruncated: true, remoteBranchesTruncated: false, worktrees }
+  app.fetchWorktreeStatus.mockResolvedValue({ ...names, binding: null, mainWorktreePath: path, repoRoot: path })
+  app.searchBranches.mockResolvedValue({ ...names, branches: [heldBranch], branchesTruncated: false })
+  await app.start()
+  await click(document.querySelector<HTMLButtonElement>(`button[aria-label="${en.repositoryMenu}"]`)!)
+  await click(document.querySelector<HTMLButtonElement>(`button[aria-label="${en.switchBranch}"]`)!)
+  const input = document.querySelector<HTMLInputElement>(`[role="listbox"][aria-label="${en.switchBranch}"]`)!
+    .parentElement!.querySelector('input')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, heldBranch)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await advance(201)
+  expect(app.searchBranches).toHaveBeenCalledWith(path, heldBranch, expect.any(AbortSignal))
+  const option = Array.from(document.querySelectorAll('[role="option"]')).find(row => row.textContent === heldBranch)
+  expect(option?.getAttribute('aria-disabled')).toBe('true')
+  await click(buttonNamed(document, 'View other'))
+  await advance()
+  expect(app.fetchStats).toHaveBeenLastCalledWith(otherRoot, expect.any(AbortSignal), expect.any(Boolean))
+  expect(app.runGitOp).not.toHaveBeenCalled()
 })

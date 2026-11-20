@@ -8,9 +8,9 @@ import { useSessionNamePattern } from './use-session-name-pattern.ts'
 import { useNameCopyMenu } from './NameCopyMenu.tsx'
 import css from './GitWorkbenchPanel.module.css'
 
-interface EnvCardProps { stats: WorkbenchStats; t: Translate; wtName: string | null; title: string; onClick: () => void }
+interface EnvCardProps { stats: WorkbenchStats; unavailable: boolean; t: Translate; wtName: string | null; title: string; onClick: () => void }
 
-export function EnvCard({ stats, t, wtName, title, onClick }: EnvCardProps): ReactNode {
+export function EnvCard({ stats, unavailable, t, wtName, title, onClick }: EnvCardProps): ReactNode {
   /* dsh derives the branch from the worktree's name, so for anything it created
      the badge was a second printing of the chip beside it — `wt/fixture-03`
      next to `fixture-03`. The glyph still says "this session is in a worktree";
@@ -20,17 +20,17 @@ export function EnvCard({ stats, t, wtName, title, onClick }: EnvCardProps): Rea
   const repeats = wtName !== null && badgeRepeatsBranch(stats.branch, wtName)
   const pattern = useSessionNamePattern()
   const counts = useMemo(() => sessionNameCounts(pattern), [pattern])
-  const label = branchLabel(stats.branch, t('noBranch'))
+  const label = unavailable ? t('worktreeUnavailable') : branchLabel(stats.branch, t('noBranch'))
   const display = (name: string): string => counts === null ? name : formatSessionName(name, counts)
   const copy = useNameCopyMenu(t, true)
   const worktreeName = { label: 'copyWorktreeName', value: wtName ?? '' } as const
-  const branch = { label: 'copyBranchName', value: stats.detached ? '' : stats.branch } as const
+  const branch = { label: 'copyBranchName', value: stats.detached || unavailable ? '' : stats.branch } as const
   return (
     <><button type="button" className={css.card} title={[label, wtName, title].filter(Boolean).join('\n')} onClick={onClick}
       onKeyDown={copy.bindings(branch, worktreeName).onKeyDown}>
       <span className={css.cardBranch} onContextMenu={copy.bindings(branch).onContextMenu}>
         {repeats ? <WorktreeGlyph /> : null}
-        <span className={css.cardName} title={label}>{stats.branch === '' ? label : display(label)}</span>
+        <span className={css.cardName} title={label}>{unavailable || stats.branch === '' ? label : display(label)}</span>
       </span>
       {wtName !== null && !repeats ? <span className={css.cardWt} onContextMenu={copy.bindings(worktreeName).onContextMenu}><WorktreeGlyph /><span className={css.cardName} title={wtName}>{display(wtName)}</span></span> : null}
       {stats.detached ? <span className={css.cardDetached}>detached</span> : null}

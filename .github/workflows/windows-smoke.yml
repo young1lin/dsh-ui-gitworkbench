@@ -1,0 +1,30 @@
+name: Windows package smoke test
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install and exercise the packed plugin
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'gitworkbench-package'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          npm pack --pack-destination $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tarball = Get-ChildItem -LiteralPath $fixture -Filter '*.tgz'
+          pnpm --dir $fixture add --config.auto-install-peers=false $tarball.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/packed-smoke.mjs (Join-Path $fixture 'node_modules/@young1lin/dsh-ui-gitworkbench')

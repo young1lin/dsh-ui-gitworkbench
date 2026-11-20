@@ -85,6 +85,7 @@ import {
   opMessage, RefPicker, SyncBar,
 } from './WorkbenchControls.tsx'
 import { switchPayload } from './branch-switch.ts'
+import type { BranchSearchResult, SearchBranches } from './git-workbench-types.ts'
 import { decodePlaces, encodePlaces, placeAt, withPlace, type FilesPlace, type FilesPlaces } from './files-place.ts'
 import { NO_IGNORED_READS, type DirRead, type IgnoredCache } from './ignored-cache.ts'
 import { useIdleValue } from './idle-value.ts'
@@ -157,6 +158,8 @@ export type WorkbenchProps = PropsRuntime<'conversation.session.header.actions'>
    *  the call is never made. */
   readonly fetchIgnoredDir: (worktreePath: string | undefined, dir: string, signal: AbortSignal) => Promise<DirRead | null>
   readonly fetchCompare: (worktreePath: string | undefined, base: string, head: string, signal: AbortSignal) => Promise<WorkbenchStats | null>
+  readonly searchBranches: (worktreePath: string | undefined, query: string, signal: AbortSignal) => Promise<BranchSearchResult | null>
+  readonly clearMissingWorktreeBinding: (sessionId: string, path: string, enteredAt: string, signal: AbortSignal) => Promise<boolean>
   readonly fetchStyle: (worktreePath: string | undefined, signal: AbortSignal) => Promise<StyleSettings | null>
   readonly saveStyle: (worktreePath: string | undefined, scope: StyleScope, entry: StyleEntry, signal: AbortSignal) => Promise<{ ok: boolean; error?: string }>
   readonly fetchSync: (worktreePath: string | undefined, signal: AbortSignal) => Promise<SyncStatus | null>
@@ -373,7 +376,7 @@ function useWorkbenchQuery<T>(query: WorkbenchQuery<T>, key: string, read: (sign
   return [useSyncExternalStore(subscribe, getSnapshot), refresh] as const
 }
 
-export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQuery, worktreeQuery, subscribeToChanges, reopenChanges, openDock, sessionId, useSessions, inputActions, referenceBridge, t, fetchStats, fetchFileDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, fetchWorktreeStatus, fetchCommitStats, fetchCommits, fetchAuthors, fetchRepoTree, fetchIgnoredDir, fetchCompare, fetchStyle, saveStyle, fetchSync, runGitOp, fetchDiscardPlan }: WorkbenchProps) {
+export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQuery, worktreeQuery, subscribeToChanges, reopenChanges, openDock, sessionId, useSessions, inputActions, referenceBridge, t, fetchStats, fetchFileDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, fetchWorktreeStatus, fetchCommitStats, fetchCommits, fetchAuthors, fetchRepoTree, fetchIgnoredDir, fetchCompare, searchBranches, clearMissingWorktreeBinding, fetchStyle, saveStyle, fetchSync, runGitOp, fetchDiscardPlan }: WorkbenchProps) {
   const worktreePath = useSessions((state: { byId?: Record<string, { cwd?: string } | undefined> }) =>
     state?.byId?.[sessionId]?.cwd) as string | undefined
 
@@ -502,8 +505,10 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
    *  so switching worktree moves the comparison with it. */
   const [compareBase, setCompareBase] = useState<string | null>(null)
   const [compareHead, setCompareHead] = useState<string | null>(null)
-  /** The comparison's change set, or null while its fetch is in flight. */
-  const [compareStats, setCompareStats] = useState<WorkbenchStats | null>(null)
+  const [compareResult, setCompareResult] = useState<{ key: string; stats: WorkbenchStats | null; error?: string } | null>(null)
+  const [recovering, setRecovering] = useState(false)
+  const [recoveryErrorPath, setRecoveryErrorPath] = useState<string | null>(null)
+  const recoveringRef = useRef(false)
   /** Divergence from the upstream; null until the first read, or outside a repo. */
   const [sync, setSync] = useState<SyncStatus | null>(null)
   /** The write operation currently running, or null. One at a time on purpose:
@@ -574,6 +579,12 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
     repoRoot: rootOfWorktree(statsPath, worktrees),
   }
 
+  const missingPath = binding !== null && wtStatus?.bindingMissing === true && samePath(statsPath, binding.worktreePath)
+    ? binding.worktreePath : null
+  const sourceFailed = missingPath !== null || stats.error !== undefined
+  const searchViewedBranches = useCallback<SearchBranches>(
+    (query, signal) => searchBranches(statsPath, query, signal), [searchBranches, statsPath],
+  )
   const canRefresh = !docked || open
 
   useEffect(() => {
@@ -683,7 +694,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
     historyCommits, historyHasMore, historyLoading, historyError,
     historyQuery, setHistoryQuery, loadingMore, loadMoreCommits,
   } = useHistoryList({
-    open, statsPath, refName: effectiveHistoryRef, gen: gen + refGen, fetchCommits,
+    open: open && !sourceFailed, statsPath, refName: effectiveHistoryRef, gen: gen + refGen, fetchCommits,
     dropSelection: dropHistorySelection,
   })
 
@@ -700,12 +711,13 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
   const commitStats = commitKey === null ? null : commitCache.current.get(commitKey) ?? currentResult?.stats ?? null
   const commitStatsFailed = currentResult !== null && commitStats === null
   useEffect(() => {
-    if (commitHash === null || commitKey === null || commitCache.current.has(commitKey)) return
+    if (!open || tab !== 'history' || sourceFailed || commitHash === null || commitKey === null || commitCache.current.has(commitKey)) return
     const ctrl = new AbortController()
+    setCommitResult(null)
     fetchCommitStats(statsPath, commitHash, ctrl.signal)
       .then(value => {
         if (ctrl.signal.aborted) return
-        if (value === null) {
+        if (value === null || value.error !== undefined) {
           setCommitResult({ key: commitKey, stats: null })
           return
         }
@@ -719,7 +731,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
       })
       .catch(() => { if (!ctrl.signal.aborted) setCommitResult({ key: commitKey, stats: null }) })
     return () => ctrl.abort()
-  }, [commitHash, commitKey, statsPath, fetchCommitStats])
+  }, [open, tab, sourceFailed, commitHash, commitKey, statsPath, fetchCommitStats, gen])
 
   /** Refs the compare tab reads. An explicit pick wins; otherwise the session's
    *  own branch is compared against the integration branch. */
@@ -728,15 +740,24 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
   /** A comparison needs two distinct, named refs; anything else has nothing to show. */
   const comparable = baseRef.length > 0 && headRef.length > 0 && baseRef !== headRef
 
+  const compareKey = JSON.stringify([statsPath, baseRef, headRef, gen, refGen])
+  const compared = compareResult?.key === compareKey ? compareResult : null
+  const compareStats = compared?.stats ?? null
   useEffect(() => {
-    if (tab !== 'compare' || !comparable) return
+    if (!open || tab !== 'compare' || !comparable || sourceFailed) return
     const ctrl = new AbortController()
-    setCompareStats(null)
+    const fail = (detail?: string): void => {
+      if (!ctrl.signal.aborted) setCompareResult({ key: compareKey, stats: null, error: detail ?? '' })
+    }
     fetchCompare(statsPath, baseRef, headRef, ctrl.signal)
-      .then(value => { if (value !== null && !ctrl.signal.aborted) setCompareStats(value) })
-      .catch(() => {})
+      .then(value => {
+        if (ctrl.signal.aborted) return
+        if (value === null || value.error !== undefined) fail(value?.error)
+        else setCompareResult({ key: compareKey, stats: value })
+      })
+      .catch(error => fail(error instanceof Error ? error.message : undefined))
     return () => ctrl.abort()
-  }, [tab, comparable, baseRef, headRef, statsPath, fetchCompare, gen, refGen])
+  }, [open, tab, comparable, sourceFailed, compareKey, baseRef, headRef, statsPath, fetchCompare])
 
   // A tick stays on the overlay only until a payload confirms it. The first
   // fetch after the git call is exactly that confirmation; without this the
@@ -776,7 +797,9 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
     [fetchFileDiff, statsPath, tab, commitHash, baseRef, headRef, compareStats?.referenceRange],
   )
 
-  if (!docked && !open && (stats.error !== undefined || (statsSnapshot == null && stats.branch.length === 0))) return null
+  const knownSource = binding !== null || wtStatus?.repoRoot != null
+  const waitingForSource = statsSnapshot == null && stats.branch.length === 0 && binding === null
+  if (!docked && !open && (sourceFailed ? !knownSource : waitingForSource)) return null
 
   const refreshStatus = (): void => {
     if (statsPath !== undefined) reopenChanges(statsPath)
@@ -785,8 +808,25 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
   }
 
   const refresh = (): void => {
+    setRecoveryErrorPath(null)
     refreshStatus()
     setGen(g => g + 1)
+  }
+
+  const recover = async (): Promise<void> => {
+    if (binding === null || missingPath === null || wtStatus?.bindingInherited || recoveringRef.current) return
+    recoveringRef.current = true
+    setRecovering(true)
+    setRecoveryErrorPath(null)
+    try {
+      if (!await clearMissingWorktreeBinding(sessionId, missingPath, binding.enteredAt, new AbortController().signal)) setRecoveryErrorPath(missingPath)
+    } catch {
+      setRecoveryErrorPath(missingPath)
+    } finally {
+      refreshStatus()
+      recoveringRef.current = false
+      setRecovering(false)
+    }
   }
 
   /**
@@ -1063,6 +1103,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
     <>
       {dock ? null : <EnvCard
         stats={stats}
+        unavailable={sourceFailed}
         t={t}
         wtName={binding?.name ?? null}
         title={stats.worktreePath}
@@ -1086,8 +1127,18 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
            *  of claiming the repository has nothing in it. */
           treeLoading={tab === 'changes' || tab === 'files' ? statsSnapshot === undefined
             : tab === 'history' ? historyLoading || (commitHash !== null && commitStats === null && !commitStatsFailed)
-            : comparable && compareStats === null}
+            : comparable && compared === null}
           treeError={tab === 'history' && commitStatsFailed ? t('commitStatsFailed') : undefined}
+          compareError={tab === 'compare' ? compared?.error : undefined}
+          sourceError={sourceFailed ? {
+            message: missingPath === null ? t('worktreeUnavailable') : t('worktreeMissing', { path: missingPath }),
+            detail: missingPath !== null && samePath(recoveryErrorPath, missingPath) ? t('worktreeRecoveryFailed')
+              : missingPath !== null && wtStatus?.bindingInherited ? t('worktreeMissingInherited')
+              : missingPath === null ? stats.error : undefined,
+            recover: missingPath !== null && !wtStatus?.bindingInherited ? recover : undefined,
+            recovering,
+          } : undefined}
+          searchBranches={searchViewedBranches}
           historyLoading={historyLoading}
           tab={tab}
           onSwitchTab={switchTab}
@@ -1302,6 +1353,9 @@ interface DrawerProps {
    *  the loading note, which a failed commit-stats fetch used to sit on
    *  forever (null stats read as "still fetching"). */
   treeError?: string
+  compareError?: string
+  sourceError?: { message: string; detail?: string; recover?: () => Promise<void>; recovering: boolean }
+  searchBranches: SearchBranches
   /** Whether the history list's first page is in flight — same rule. */
   historyLoading: boolean
   /** The write operation in flight, or null. Disables the others while set. */
@@ -1337,7 +1391,7 @@ interface DrawerProps {
   onCollapsedChange: (next: Set<string>) => void
 }
 
-function Drawer({ docked, referencePreview, annotations, active: visible, bindNativeClose, sessionId, inputActions, referenceBridge, stats, shown, tab, onSwitchTab, commits, commitHash, onSelectCommit, hasMoreCommits, loadingMore, onLoadMoreCommits, historyRef, onHistoryRef, historyQuery, onHistoryQuery, historyError, treeError, fetchAuthors, fetchRepoTree, fetchIgnoredDir, branches, worktreeBranches, branchesTruncated, remoteBranches, remoteBranchesTruncated, mainWorktreePath, baseRef, headRef, onBaseRef, onHeadRef, comparable, t, binding, worktrees, sessionPath, statsPath, subscribeToChanges, onOpenSource, onSwitchSource, segments, selected, onSelect, maximized, onToggleMaximized, theme, mode, family, onMode, onFamily, style, background, onStyle, width, onWidth, panes, onPane, onCommitsTall, historyLayout, onHistoryLayout, onClose, onRefresh, wrap, onToggleWrap, commitDraft, onCommitDraft, commitAmend, onCommitAmend, sync, treeLoading, historyLoading, busy, opResult, runOp, fetchDiscardPlan, onOpError, pendingTicks, onTick, fetchFileDiff, fetchReferenceDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, viewKey, gen, collapsed, onCollapsedChange, filesPlaces, onFilesPlace, filesTrees, onFilesTree }: DrawerProps): ReactNode {
+function Drawer({ docked, referencePreview, annotations, active: visible, bindNativeClose, sessionId, inputActions, referenceBridge, stats, shown, tab, onSwitchTab, commits, commitHash, onSelectCommit, hasMoreCommits, loadingMore, onLoadMoreCommits, historyRef, onHistoryRef, historyQuery, onHistoryQuery, historyError, treeError, compareError, sourceError, searchBranches, fetchAuthors, fetchRepoTree, fetchIgnoredDir, branches, worktreeBranches, branchesTruncated, remoteBranches, remoteBranchesTruncated, mainWorktreePath, baseRef, headRef, onBaseRef, onHeadRef, comparable, t, binding, worktrees, sessionPath, statsPath, subscribeToChanges, onOpenSource, onSwitchSource, segments, selected, onSelect, maximized, onToggleMaximized, theme, mode, family, onMode, onFamily, style, background, onStyle, width, onWidth, panes, onPane, onCommitsTall, historyLayout, onHistoryLayout, onClose, onRefresh, wrap, onToggleWrap, commitDraft, onCommitDraft, commitAmend, onCommitAmend, sync, treeLoading, historyLoading, busy, opResult, runOp, fetchDiscardPlan, onOpError, pendingTicks, onTick, fetchFileDiff, fetchReferenceDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, viewKey, gen, collapsed, onCollapsedChange, filesPlaces, onFilesPlace, filesTrees, onFilesTree }: DrawerProps): ReactNode {
   // Empty stand-in while a commit's change set loads, so every hook below keeps a
   // stable shape and the panes simply render nothing.
   const body = shown ?? EMPTY_STATS
@@ -1382,16 +1436,17 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   const commitLayout = useHistoryLayout(layoutRef, docked, historyLayout)
   const splitHistory = docked && tab === 'history' && commitLayout === 'columns'
   const [dockPages, setDockPages] = useState(DOCK_PAGES)
-  const [openedHistory, setOpenedHistory] = useState<string | null>(null)
-  const historyView = `${filesKey}\x1f${viewKey}`
-  const showDetail = !docked || tab !== 'history' || openedHistory === historyView
+  const [openedRevisions, setOpenedRevisions] = useState<{ history: string | null; compare: string | null }>({ history: null, compare: null })
+  const revisionView = `${filesKey}\x1f${viewKey}`
+  const readonlyRevision = tab === 'history' || tab === 'compare'
+  const showDetail = !readonlyRevision || openedRevisions[tab] === revisionView
   const showDockPage = (page: 'files' | 'code' | 'commits'): void => {
-    if (docked && tab === 'history' && page === 'code') setOpenedHistory(historyView)
+    if (readonlyRevision && page === 'code') setOpenedRevisions(prev => ({ ...prev, [tab]: revisionView }))
     setDockPages(prev => dockNavigate(prev, tab, page))
   }
   const selectHistoryCommit = useCallback((hash: string): void => {
     onSelectCommit(hash)
-    setOpenedHistory(null)
+    setOpenedRevisions(prev => ({ ...prev, history: null }))
     setDockPages(prev => dockNavigate(prev, 'history', 'files'))
   }, [onSelectCommit])
   const openPath = tab === 'files' ? placeAt(filesPlaces, filesKey).open : active
@@ -1405,10 +1460,12 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   const [discardPending, setDiscardPending] = useState<{ file: GitFile; plan: DiscardPreview | null } | null>(null)
   const [fetched, setFetched] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(false)
+  const [diffFailure, setDiffFailure] = useState<{ key: string; gen: number } | null>(null)
   const bundled = active === null ? '' : segments.get(active) ?? ''
   // The cache spans views, so its key names one: the same path holds different
   // content in the working tree and in every commit.
   const activeKey = active === null ? null : `${viewKey}\x1f${active}`
+  const diffFailed = diffFailure?.key === activeKey && diffFailure.gen === gen
   const segment = bundled.length > 0 ? bundled : activeKey === null ? '' : fetched.get(activeKey) ?? ''
   /** The CRLF phantom: listed modified, whole-file diff empty (see
    *  {@link isPhantomModified}). Changes-tab only — history and compare list
@@ -1420,7 +1477,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   // untracked files, oversize paths).
   useEffect(() => {
     const path = active
-    if (!showDetail || path === null || activeKey === null || bundled.length > 0) return
+    if (!visible || sourceError !== undefined || !showDetail || diffFailed || path === null || activeKey === null || bundled.length > 0) return
     if (activeFile === null || activeFile.binary || detailPath !== statsPath) return
     if (fetched.has(activeKey)) return
     const ctrl = new AbortController()
@@ -1441,10 +1498,10 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
           return next
         })
       })
-      .catch(() => {})
+      .catch(() => { if (!ctrl.signal.aborted) setDiffFailure({ key: activeKey, gen }) })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
     return () => ctrl.abort()
-  }, [showDetail, active, activeKey, bundled, activeFile?.binary, detailPath, statsPath, fetched, fetchFileDiff, liveGen])
+  }, [visible, sourceError !== undefined, showDetail, diffFailed, active, activeKey, bundled, activeFile?.binary, detailPath, statsPath, fetched, fetchFileDiff, liveGen, gen])
 
   // Reset the on-demand cache when the generation (refresh) advances.
   useEffect(() => { setFetched(new Map()) }, [gen])
@@ -1767,8 +1824,9 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
           t={t} docked={docked} tab={tab} onTab={leaveTab}
           source={{ t, worktrees, boundPath: binding?.worktreePath ?? null, sessionPath, statsPath, branch: stats.branch,
             detached: stats.detached, onOpen: onOpenSource, onSwitch: leaveSource }}
-          switcher={samePath(mainWorktreePath, stats.repoRoot) ? { t, branches, remoteBranches, worktrees,
+          switcher={samePath(mainWorktreePath, stats.repoRoot) && sourceError === undefined ? { t, branches, remoteBranches, worktrees,
             truncated: branchesTruncated || remoteBranchesTruncated, current: stats.detached ? '' : stats.branch,
+            searchBranches, onViewWorktree: leaveSource,
             busy: busy !== null, onPick: row => { void runOp('switchBranch', switchPayload(row)) } } : null}
           settings={{ t, mode, family, onMode, onFamily, settings: style, onStyle }}
           path={stats.worktreePath} worktreeRoot={stats.repoRoot ?? stats.worktreePath}
@@ -1776,12 +1834,12 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
           view={referenceView(tab, shown, treeLoading && shown === null)} totals={body} pending={pending}
           detached={stats.detached} wrap={wrap} onWrap={onToggleWrap} maximized={maximized} onMaximize={onToggleMaximized}
           onRefresh={onRefresh} onClose={closeDrawer}
-          syncMenu={tab === 'changes' && sync !== null && sync.hasRemote
+          syncMenu={sourceError === undefined && tab === 'changes' && sync !== null && sync.hasRemote
             ? <SyncMenu t={t} sync={sync} busy={busy} onOp={(op, payload) => { void runOp(op, payload) }} /> : null}
-          sync={tab === 'changes' && sync !== null && sync.hasRemote
+          sync={sourceError === undefined && tab === 'changes' && sync !== null && sync.hasRemote
             ? <SyncBar t={t} sync={sync} busy={busy} onOp={(op, payload) => { void runOp(op, payload) }} /> : null}
         />
-        {tab === 'compare' ? (
+        {tab === 'compare' && sourceError === undefined ? (
           <CompareBar
             t={t}
             branches={branches}
@@ -1789,6 +1847,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
             truncated={branchesTruncated}
             baseRef={baseRef}
             headRef={headRef}
+            searchBranches={searchBranches}
             onBaseRef={onBaseRef}
             onHeadRef={onHeadRef}
           />
@@ -1812,6 +1871,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
               <RefPicker
                 t={t} label={t('historyRefLabel')} value={historyRef}
                 branches={branches} worktreeBranches={worktreeBranches} truncated={branchesTruncated}
+                searchBranches={searchBranches}
                 onPick={onHistoryRef}
                 allLabel={t('allBranches')}
               />
@@ -1881,7 +1941,23 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
                 : <PaneDivider label={t('resizeCommits')} onDrag={paneDrag('commits', commitsRef)} />}
             </>
           ) : null}
-          <div className={css.bodyRow}>
+          {sourceError !== undefined || compareError !== undefined || treeError !== undefined ? (
+            <div className={`${css.opBanner} ${css.opBannerBad}`} role="alert">
+              <div>{sourceError?.message ?? (compareError !== undefined ? t('compareFailed') : treeError)}</div>
+              {sourceError?.detail ? <div>{sourceError.detail}</div> : compareError ? <div>{compareError}</div> : null}
+              <button type="button" className={css.btn} onClick={onRefresh}>{t('retryRead')}</button>
+              {sourceError?.recover ? <button type="button" className={css.btn} disabled={sourceError.recovering}
+                onClick={() => guardLeave(() => { void sourceError.recover?.() }, false)}>{t('worktreeClearMissing')}</button> : null}
+            </div>
+          ) : null}
+          {tab === 'compare' && sourceError === undefined && compareError === undefined ? (
+            !comparable ? <div className={css.empty}>{t('comparePick')}</div>
+              : shown === null ? <div className={css.empty}>{t('loadingCompare')}</div>
+              : body.files.length === 0 ? <div className={css.empty}>{t('compareEmptyHint', { base: baseRef ?? '', head: headRef ?? '' })}</div>
+              : null
+          ) : null}
+          <div className={css.bodyRow} style={sourceError !== undefined || compareError !== undefined || treeError !== undefined
+            ? { display: 'none' } : undefined}>
           {tab === 'files' ? (
             <FileBrowser
               t={t}
@@ -1917,7 +1993,6 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
               t={t}
               scopeKey={viewKey}
               loading={pending}
-              error={treeError}
               lead={tab === 'changes' ? t('workingTree') : undefined}
               files={tickedFiles}
               active={showDetail ? active : null}
@@ -1969,19 +2044,8 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
                 <FileMenuButton file={activeFile} />
               </div>
             )}
-            {tab === 'compare' && !comparable ? (
-              <div className={css.empty}>{t('comparePick')}</div>
-            ) : shown === null && tab !== 'changes' ? (
-              <div className={css.empty}>{tab === 'compare' ? t('loadingCompare') : t('loadingCommit')}</div>
-            ) : activeFile !== null && activeFile.previousPath !== undefined ? (
+            {activeFile !== null && activeFile.previousPath !== undefined ? (
               <div className={css.renameLine}>{t('renamedFrom')} <code>{activeFile.previousPath}</code></div>
-            ) : null}
-            {/* An empty compare result is usually the three-dot DIRECTION, not
-                "no differences": A...B diffs from the fork point up to B, so a
-                B that never moved past the fork shows nothing at all. Say so —
-                an empty tree with no word reads as a broken one. */}
-            {tab === 'compare' && comparable && shown !== null && body.files.length === 0 ? (
-              <div className={css.empty}>{t('compareEmptyHint', { base: baseRef ?? '', head: headRef ?? '' })}</div>
             ) : null}
             {(shown === null && tab !== 'changes') || (tab === 'compare' && !comparable) ? null
               : activeFile !== null && activeFile.binary ? (
@@ -2024,6 +2088,10 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
                   onSaved={onRefresh}
                   onDirtyChange={onSideDirty}
                 />
+              ) : diffFailed ? (
+                <div className={css.empty} role="alert">
+                  {t('fileDiffFailed')} <button type="button" className={css.btn} onClick={() => setDiffFailure(null)}>{t('retryRead')}</button>
+                </div>
               ) : loading && segment.length === 0 ? (
                 <div className={css.empty}>{t('loadingDiff')}</div>
               ) : segment.length > 0 ? (
@@ -2037,7 +2105,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
           </div>
         </div>
         <AnnotationsPanel t={t} />
-        {docked && tab === 'changes' ? <DockCommitPanel t={t} count={tickedFiles.filter(file => file.staged === true).length}>
+        {docked && tab === 'changes' && sourceError === undefined ? <DockCommitPanel t={t} count={tickedFiles.filter(file => file.staged === true).length}>
           <CommitBox t={t} files={tickedFiles} busy={busy} onOp={runOp} message={commitDraft} onMessage={onCommitDraft}
             amend={commitAmend} onAmend={onCommitAmend} />
         </DockCommitPanel> : null}

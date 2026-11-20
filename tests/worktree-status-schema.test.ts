@@ -92,6 +92,7 @@ describe('the worktree_status tool output schema', () => {
       const inRepo = {
         binding: { repoRoot: 'C:/repo', worktreePath: 'C:/repo/.agents/worktrees/x', name: 'x', enteredAt: 't', branch: 'x' },
         bindingInherited: false,
+        bindingMissing: false,
         worktrees: [{ path: 'C:/repo', branch: 'main', head: 'abc' }],
         branches: ['main', 'x'],
         branchesTruncated: false,
@@ -101,7 +102,7 @@ describe('the worktree_status tool output schema', () => {
         repoRoot: 'C:/repo',
       }
       const outside = {
-        binding: null, bindingInherited: false, worktrees: [], branches: [], branchesTruncated: false,
+        binding: null, bindingInherited: false, bindingMissing: false, worktrees: [], branches: [], branchesTruncated: false,
         remoteBranches: [], remoteBranchesTruncated: false, mainWorktreePath: null, repoRoot: null,
       }
       const refused = { ok: false, error: 'worktree tools require a calling session' }

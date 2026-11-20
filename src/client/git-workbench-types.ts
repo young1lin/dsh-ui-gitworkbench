@@ -85,6 +85,8 @@ export interface WorktreeBinding {
  */
 export interface WorktreeStatus {
   readonly binding: WorktreeBinding | null
+  readonly bindingInherited?: boolean
+  readonly bindingMissing?: boolean
   readonly worktrees: readonly WorktreeEntry[]
   /**
    * Every local branch, most-recently-committed first. Distinct from
@@ -115,6 +117,10 @@ export interface WorktreeStatus {
    */
   readonly repoRoot: string | null
 }
+
+export type BranchSearchResult = Pick<WorktreeStatus,
+  'branches' | 'branchesTruncated' | 'remoteBranches' | 'remoteBranchesTruncated' | 'worktrees'>
+export type SearchBranches = (query: string, signal: AbortSignal) => Promise<BranchSearchResult | null>
 
 /**
  * `gitWorkbench/syncStatus`: where the current branch stands against its upstream.

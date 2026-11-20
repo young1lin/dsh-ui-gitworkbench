@@ -92,6 +92,9 @@ export type WorkbenchKey =
   // blame gutter on the working-tree column
   | 'blameToggle' | 'blameHint' | 'blameUncommitted' | 'blameFailed' | 'blameTruncated'
   | 'saveFailed' | 'saveUnavailable' | 'saveRetry' | 'commitStatsFailed'
+  | 'retryRead' | 'compareFailed' | 'fileDiffFailed'
+  | 'worktreeUnavailable' | 'worktreeMissing' | 'worktreeMissingInherited' | 'worktreeRecoveryFailed' | 'worktreeClearMissing'
+  | 'refSearching' | 'refSearchFailed' | 'refSearchTruncated' | 'switchViewWorktree'
   | 'staleTitle' | 'staleBody' | 'staleReload' | 'staleOverwrite'
   | 'unsavedTitle' | 'unsavedBody' | 'unsavedLeave' | 'unsavedStay'
   | 'op.fail.auth' | 'op.fail.network' | 'op.fail.no-upstream' | 'op.fail.diverged' | 'op.fail.conflict'
@@ -418,6 +421,18 @@ export const zh: Record<WorkbenchKey, string> = {
   phantomNotice: 'git 把这个文件列为已修改，但行尾归一化（CRLF / autocrlf / eol 属性）之后没有内容差异——这是 Windows 检出常见的「永远已修改」幻影，不是显示故障。统一行尾（建议把行尾统一成 LF）或让 git 重新比对后，这一条目就会消失。',
   saveFailed: '保存失败',
   commitStatsFailed: '这个提交的内容加载失败。',
+  compareFailed: '无法加载分支对比。',
+  fileDiffFailed: '无法加载这个文件的差异。',
+  retryRead: '重试',
+  worktreeUnavailable: '无法读取工作树',
+  worktreeMissing: '绑定的工作树目录已不存在：{path}',
+  worktreeMissingInherited: '此绑定来自父会话。请在父会话中解除绑定。',
+  worktreeRecoveryFailed: '未能解除绑定。工作树可能已恢复，或会话绑定已变更。',
+  worktreeClearMissing: '解除失效绑定',
+  refSearching: '正在搜索仓库分支…',
+  refSearchFailed: '仓库搜索失败，修改搜索内容可重试。',
+  refSearchTruncated: '结果过多，请缩小搜索范围',
+  switchViewWorktree: '查看 {name}',
   saveUnavailable: '当前宿主还不支持保存（需要重启 dsh web 加载新版宿主端）。',
   saveRetry: '重试保存',
   staleTitle: '这个文件在你编辑期间被修改了',
@@ -744,6 +759,18 @@ export const en: Record<WorkbenchKey, string> = {
   phantomNotice: 'git lists this file as modified, but after line-ending normalisation (CRLF / autocrlf / eol attributes) there is no content difference — the classic "modified forever" phantom of a Windows checkout, not a broken view. Once the endings agree (normalising the endings to LF is recommended) the entry disappears.',
   saveFailed: 'Save failed',
   commitStatsFailed: 'Could not load the contents of this commit.',
+  compareFailed: 'Could not load the branch comparison.',
+  fileDiffFailed: 'Could not load the diff for this file.',
+  retryRead: 'Retry',
+  worktreeUnavailable: 'Worktree unavailable',
+  worktreeMissing: 'The bound worktree directory is missing: {path}',
+  worktreeMissingInherited: 'This binding belongs to a parent session. Clear it from that session.',
+  worktreeRecoveryFailed: 'Could not clear the binding. The worktree may have returned or the binding may have changed.',
+  worktreeClearMissing: 'Clear missing worktree binding',
+  refSearching: 'Searching repository branches…',
+  refSearchFailed: 'Branch search failed. Edit the query to retry.',
+  refSearchTruncated: 'too many matches, narrow your search',
+  switchViewWorktree: 'View {name}',
   saveUnavailable: 'This host does not support saving yet — restart dsh web to load the new host half.',
   saveRetry: 'Retry save',
   staleTitle: 'This file changed while you were editing it',
