@@ -259,6 +259,7 @@
    and free to take whatever the totals beside it leave. */
 .headerPathMain { color: var(--gs-fg-faint); font-size: var(--gs-t-meta); }
 .headerPathMain .elideTail { color: var(--gs-fg-dim); }
+.worktreePathLabel { display: flex; min-width: 0; }
 /* Either end of the compare pill, so a long branch elides there too rather
    than stretching the pill across the header. */
 .headerViewRef { max-width: 160px; }
@@ -319,6 +320,9 @@
   font-size: var(--gs-t-meta); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
 }
 .themeRowSplit { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.refSearch.sessionNamePattern { margin: 0; font-family: var(--dsw-font-mono, ui-monospace, Consolas, monospace); }
+.sessionNameExample { min-width: 0; overflow-wrap: anywhere; color: var(--gs-fg-dim); font-size: var(--gs-t-meta); }
+.sessionNameError { color: var(--gs-del); font-size: var(--gs-t-meta); }
 
 /* Mode picker. Each option is a painted swatch over its label, and the swatch
    colours are FIXED rather than palette-derived: "light" and "dark" name the

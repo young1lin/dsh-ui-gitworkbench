@@ -28,6 +28,7 @@ export type WorkbenchKey =
   | 'dockMore' | 'dockShowCommits' | 'dockResumeCode' | 'dockBackFiles' | 'dockPreviousFile' | 'dockNextFile'
   | 'changeActions' | 'crlfReadOnlyShort' | 'encodingReadOnlyShort' | 'readOnlyDetails'
   | 'editorActions' | 'currentFile' | 'currentSource' | 'repositoryMenu' | 'chooseWorktree' | 'appearance'
+  | 'nameCopyActions' | 'copyBranchName' | 'copyWorktreeName' | 'copyWorktreePath'
   | 'finalNewlineAdded' | 'finalNewlineRemoved'
   | 'oldLineRange'
   | 'referenceOpen' | 'referenceCode' | 'referenceOpenFailed' | 'referencePreview' | 'referenceBack'
@@ -61,6 +62,8 @@ export type WorkbenchKey =
   | 'refSearch' | 'refNone' | 'refCount' | 'refTruncated' | 'refWorktrees' | 'refBranches' | 'historyRefLabel'
   | 'switchBranch' | 'switchLocal' | 'switchRemote' | 'switchCurrent' | 'switchHeldAt'
   | 'settings' | 'themeMode' | 'themePalette' | 'themeScope' | 'themeBackground' | 'themeCss'
+  | 'sessionNamePattern' | 'sessionNamePatternHint' | 'sessionNamePatternInvalid' | 'sessionNameApply'
+  | 'sessionNameKeepStart' | 'sessionNameKeepBoth' | 'sessionNameKeepEnd'
   | 'modeSystem' | 'modeLight' | 'modeDark'
   | 'scopeProject' | 'scopeGlobal' | 'scopeGlobalHint' | 'scopeNoRepo'
   | 'bgNone' | 'bgChoose' | 'bgClear' | 'bgBlur' | 'bgVeil' | 'bgWorking' | 'bgFailed' | 'bgTooBig'
@@ -132,7 +135,11 @@ export const zh: Record<WorkbenchKey, string> = {
   currentFile: '当前文件',
   currentSource: '当前仓库 / 工作树',
   repositoryMenu: '仓库与工作树',
-  chooseWorktree: '查看其他工作树',
+  nameCopyActions: '复制名称或路径',
+  copyBranchName: '复制分支名',
+  copyWorktreeName: '复制工作树名',
+  copyWorktreePath: '复制工作树路径',
+  chooseWorktree: '查看已有工作树的文件',
   appearance: '显示',
   changeActions: '差异操作',
   referenceOpen: '在 Git 工作台中查看：{path}',
@@ -226,6 +233,13 @@ export const zh: Record<WorkbenchKey, string> = {
   settings: '设置',
   themeMode: '明暗',
   themePalette: '配色',
+  sessionNamePattern: '会话头部分支与工作树省略规则',
+  sessionNamePatternHint: '正则格式 ^(.{12}).{2,}(.{11})$。修改两端的保留字数，中间替换为 …，一端填 0 即省略该端。',
+  sessionNamePatternInvalid: '请输入类似 ^(.{12}).{2,}(.{11})$ 的正则。两端的字数至少有一个大于 0。',
+  sessionNameApply: '应用规则',
+  sessionNameKeepStart: '保留开头',
+  sessionNameKeepBoth: '保留两端',
+  sessionNameKeepEnd: '保留结尾',
   themeScope: '作用范围',
   themeBackground: '背景图',
   themeCss: '自定义 CSS',
@@ -464,7 +478,11 @@ export const en: Record<WorkbenchKey, string> = {
   currentFile: 'Current file',
   currentSource: 'Current repository / worktree',
   repositoryMenu: 'Repository and worktrees',
-  chooseWorktree: 'View another worktree',
+  nameCopyActions: 'Copy name or path',
+  copyBranchName: 'Copy branch name',
+  copyWorktreeName: 'Copy worktree name',
+  copyWorktreePath: 'Copy worktree path',
+  chooseWorktree: 'Browse files in an existing worktree',
   appearance: 'Appearance',
   changeActions: 'Change actions',
   referenceOpen: 'View in Git workbench: {path}',
@@ -556,6 +574,13 @@ export const en: Record<WorkbenchKey, string> = {
   settings: 'Settings',
   themeMode: 'Mode',
   themePalette: 'Palette',
+  sessionNamePattern: 'Session header name shortening',
+  sessionNamePatternHint: 'Change the two character counts in ^(.{12}).{2,}(.{11})$. An ellipsis marks the omission. Use 0 to omit one end.',
+  sessionNamePatternInvalid: 'Use a pattern such as ^(.{12}).{2,}(.{11})$ with a positive count on at least one end.',
+  sessionNameApply: 'Apply pattern',
+  sessionNameKeepStart: 'Keep start',
+  sessionNameKeepBoth: 'Keep both ends',
+  sessionNameKeepEnd: 'Keep end',
   themeScope: 'Applies to',
   themeBackground: 'Background',
   themeCss: 'Custom CSS',

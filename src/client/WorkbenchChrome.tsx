@@ -6,9 +6,11 @@ import { ToolbarMenu } from './ToolbarMenu.tsx'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Elided, SettingsMenu, SourceChip } from './WorkbenchControls.tsx'
 import { WorkbenchMore } from './WorkbenchMore.tsx'
+import { useNameCopyMenu } from './NameCopyMenu.tsx'
 import type { WorkbenchTab } from './dock-layout.ts'
 import type { ReferenceView } from '../reference-contract.ts'
 import type { Translate, WorkbenchStats } from './git-workbench-types.ts'
+import { splitPath } from './worktree-view.ts'
 import css from './GitWorkbenchPanel.module.css'
 
 const tabs = ['changes', 'history', 'compare', 'files'] as const
@@ -26,19 +28,24 @@ export function WorkbenchViewMenu({ t, tab, onTab }: { t: Translate; tab: Workbe
   </ToolbarMenu>
 }
 
-export function WorkbenchChrome({ t, docked, tab, onTab, source, switcher, settings, path, view, totals, pending,
+export function WorkbenchChrome({ t, docked, tab, onTab, source, switcher, settings, path, worktreeRoot, worktreeName, view, totals, pending,
   detached, wrap, onWrap, maximized, onMaximize, onRefresh, onClose, sync, syncMenu }: {
   t: Translate; docked: boolean; tab: WorkbenchTab; onTab: (tab: WorkbenchTab) => void
   source: ComponentProps<typeof SourceChip>; switcher: ComponentProps<typeof BranchSwitcher> | null
-  settings: ComponentProps<typeof SettingsMenu>; path: string; view: ReferenceView | null
+  settings: ComponentProps<typeof SettingsMenu>; path: string; worktreeRoot: string; worktreeName?: string; view: ReferenceView | null
   totals: Pick<WorkbenchStats, 'addedLines' | 'deletedLines' | 'addedFiles' | 'modifiedFiles' | 'deletedFiles'>
   pending: boolean; detached: boolean; wrap: boolean; onWrap: () => void
   maximized: boolean; onMaximize: () => void; onRefresh: () => void; onClose: () => void; sync: ReactNode; syncMenu: ReactNode
 }): ReactNode {
+  const copy = useNameCopyMenu(t)
+  const pathLabel = <div className={css.worktreePathLabel} tabIndex={worktreeRoot ? 0 : undefined} {...copy.bindings(
+    { label: 'copyWorktreeName', value: worktreeName ?? splitPath(worktreeRoot).tail },
+    { label: 'copyWorktreePath', value: worktreeRoot },
+  )}><Elided text={path} className={css.headerPathMain} title={path} /></div>
   const version = view?.kind === 'commit' ? view.commit : view?.kind === 'compare' ? `${view.base} → ${view.head}` : null
   const details = <>
     {switcher === null ? null : <BranchSwitcher {...switcher} />}
-    <Elided text={path} className={css.headerPathMain} title={path} />
+    {pathLabel}
     {detached && tab === 'changes' ? <span className={css.headerDetached}>detached HEAD</span> : null}
     {version === null ? null : <span className={css.headerView} title={version}>{version}</span>}
   </>
@@ -56,7 +63,7 @@ export function WorkbenchChrome({ t, docked, tab, onTab, source, switcher, setti
         <div className={css.dockSource}><SourceChip {...source} details={<>
           <div className={css.repositoryDetails}>
             <span className={css.toolbarMenuLabel}>{t('currentSource')}</span>
-            <Elided text={path} className={css.headerPathMain} title={path} />
+            {pathLabel}
             <div className={css.repositoryNumbers}>{numbers}</div>
             {detached && tab === 'changes' ? <span className={css.headerDetached}>detached HEAD</span> : null}
             {version === null ? null : <code className={css.headerView} title={version}>{version}</code>}
@@ -76,6 +83,7 @@ export function WorkbenchChrome({ t, docked, tab, onTab, source, switcher, setti
           {wrapButton}{refreshButton}{closeButton}
         </div>
       </>}
+      {copy.menu}
     </div>
     {docked ? null : <div className={css.tabs} role="tablist" aria-label={t('tabsLabel')} data-gs-part="tabs">
       {tabs.map(value => <button key={value} type="button" role="tab" aria-selected={tab === value}

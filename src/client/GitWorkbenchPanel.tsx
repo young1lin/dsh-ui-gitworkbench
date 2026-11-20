@@ -435,8 +435,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
   const [tab, setTab] = useState<Tab>('changes')
   /** Commit selected in the history tab; null until one is picked. */
   const [commitHash, setCommitHash] = useState<string | null>(null)
-  /** That commit's change set, or null while its fetch is in flight. */
-  const [commitStats, setCommitStats] = useState<WorkbenchStats | null>(null)
+  const [commitResult, setCommitResult] = useState<{ key: string; stats: WorkbenchStats | null } | null>(null)
   /**
    * Change sets already fetched, keyed by worktree + hash. A commit hash
    * addresses content that cannot change, so a hit is served with no round trip
@@ -449,11 +448,6 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
    *  A branch needs no worktree to have a log, so this is how a branch that is
    *  checked out nowhere still becomes browsable. */
   const [historyRef, setHistoryRef] = useState<string | null>(null)
-  /** Whether the selected commit's change-set fetch FAILED. `commitStats ===
-   *  null` alone cannot say failure from "still fetching", which is how the
-   *  history tree pane used to sit on its loading note forever after one
-   * failed fetch. */
-  const [commitStatsFailed, setCommitStatsFailed] = useState(false)
   /** Drawer occupies the whole viewport. Panel-level state, so the choice holds
    *  across tab switches and reopens rather than resetting under the user. */
   const [maximized, setMaximized] = useState(false)
@@ -684,7 +678,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
   // change mid-page-load needs: the first page's abort never covered the
   // paging controller, and the old query's page could append itself to the
   // new list.
-  const dropHistorySelection = useCallback(() => { setCommitHash(null); setCommitStats(null) }, [])
+  const dropHistorySelection = useCallback(() => { setCommitHash(null); setCommitResult(null) }, [])
   const {
     historyCommits, historyHasMore, historyLoading, historyError,
     historyQuery, setHistoryQuery, loadingMore, loadMoreCommits,
@@ -701,34 +695,31 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
     if (newest !== undefined) setCommitHash(newest.hash)
   }, [tab, commitHash, historyCommits])
 
+  const commitKey = commitHash === null ? null : `${statsPath ?? ''}\x1f${commitHash}`
+  const currentResult = commitResult?.key === commitKey ? commitResult : null
+  const commitStats = commitKey === null ? null : commitCache.current.get(commitKey) ?? currentResult?.stats ?? null
+  const commitStatsFailed = currentResult !== null && commitStats === null
   useEffect(() => {
-    if (commitHash === null) return
-    const key = `${statsPath ?? ''}\x1f${commitHash}`
-    const hit = commitCache.current.get(key)
-    if (hit !== undefined) { setCommitStats(hit); setCommitStatsFailed(false); return }
+    if (commitHash === null || commitKey === null || commitCache.current.has(commitKey)) return
     const ctrl = new AbortController()
-    setCommitStats(null)
-    setCommitStatsFailed(false)
     fetchCommitStats(statsPath, commitHash, ctrl.signal)
       .then(value => {
+        if (ctrl.signal.aborted) return
         if (value === null) {
-          // A transport failure folds into the same shape as an RPC error;
-          // an abort belongs to the next run of this effect, not to the pane.
-          if (!ctrl.signal.aborted) setCommitStatsFailed(true)
+          setCommitResult({ key: commitKey, stats: null })
           return
         }
         const cache = commitCache.current
-        cache.delete(key)
-        cache.set(key, value)
+        cache.set(commitKey, value)
         if (cache.size > COMMIT_CACHE_CAPACITY) {
           const oldest = cache.keys().next()
           if (!oldest.done) cache.delete(oldest.value)
         }
-        setCommitStats(value)
+        setCommitResult({ key: commitKey, stats: value })
       })
-      .catch(() => { if (!ctrl.signal.aborted) setCommitStatsFailed(true) })
+      .catch(() => { if (!ctrl.signal.aborted) setCommitResult({ key: commitKey, stats: null }) })
     return () => ctrl.abort()
-  }, [commitHash, statsPath, fetchCommitStats])
+  }, [commitHash, commitKey, statsPath, fetchCommitStats])
 
   /** Refs the compare tab reads. An explicit pick wins; otherwise the session's
    *  own branch is compared against the integration branch. */
@@ -1387,6 +1378,24 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   const [dirtyFile, setDirtyFile] = useState<{ file: GitFile; source: string | undefined } | null>(null)
   const active = (tab === 'changes' ? dirtyFile?.file.path : undefined) ?? preferredFile(body.files, activeFilterPaths, selected)
   const activeFile = (tab === 'changes' ? dirtyFile?.file : undefined) ?? body.files.find(file => file.path === active) ?? null
+  const layoutRef = useRef<HTMLDivElement>(null)
+  const commitLayout = useHistoryLayout(layoutRef, docked, historyLayout)
+  const splitHistory = docked && tab === 'history' && commitLayout === 'columns'
+  const [dockPages, setDockPages] = useState(DOCK_PAGES)
+  const [openedHistory, setOpenedHistory] = useState<string | null>(null)
+  const historyView = `${filesKey}\x1f${viewKey}`
+  const showDetail = !docked || tab !== 'history' || openedHistory === historyView
+  const showDockPage = (page: 'files' | 'code' | 'commits'): void => {
+    if (docked && tab === 'history' && page === 'code') setOpenedHistory(historyView)
+    setDockPages(prev => dockNavigate(prev, tab, page))
+  }
+  const selectHistoryCommit = useCallback((hash: string): void => {
+    onSelectCommit(hash)
+    setOpenedHistory(null)
+    setDockPages(prev => dockNavigate(prev, 'history', 'files'))
+  }, [onSelectCommit])
+  const openPath = tab === 'files' ? placeAt(filesPlaces, filesKey).open : active
+  const dockPage = dockVisiblePage(tab, dockPages[tab], showDetail && openPath !== null, splitHistory)
   const detailPath = tab === 'changes' && dirtyFile !== null ? dirtyFile.source : statsPath
   const detailFile = useRef({ file: activeFile, source: detailPath })
   detailFile.current = { file: activeFile, source: detailPath }
@@ -1411,7 +1420,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   // untracked files, oversize paths).
   useEffect(() => {
     const path = active
-    if (path === null || activeKey === null || bundled.length > 0) return
+    if (!showDetail || path === null || activeKey === null || bundled.length > 0) return
     if (activeFile === null || activeFile.binary || detailPath !== statsPath) return
     if (fetched.has(activeKey)) return
     const ctrl = new AbortController()
@@ -1435,7 +1444,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
       .catch(() => {})
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
     return () => ctrl.abort()
-  }, [active, activeKey, bundled, activeFile?.binary, detailPath, statsPath, fetched, fetchFileDiff, liveGen])
+  }, [showDetail, active, activeKey, bundled, activeFile?.binary, detailPath, statsPath, fetched, fetchFileDiff, liveGen])
 
   // Reset the on-demand cache when the generation (refresh) advances.
   useEffect(() => { setFetched(new Map()) }, [gen])
@@ -1572,17 +1581,6 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   }
 
   const drawerRef = useRef<HTMLDivElement>(null)
-  const layoutRef = useRef<HTMLDivElement>(null)
-  const commitLayout = useHistoryLayout(layoutRef, docked, historyLayout)
-  const splitHistory = docked && tab === 'history' && commitLayout === 'columns'
-  const [dockPages, setDockPages] = useState(DOCK_PAGES)
-  const showDockPage = (page: 'files' | 'code' | 'commits'): void => setDockPages(prev => dockNavigate(prev, tab, page))
-  const selectHistoryCommit = useCallback((hash: string): void => {
-    onSelectCommit(hash)
-    setDockPages(prev => dockNavigate(prev, 'history', splitHistory ? 'code' : 'files'))
-  }, [onSelectCommit, splitHistory])
-  const openPath = tab === 'files' ? placeAt(filesPlaces, filesKey).open : active
-  const dockPage = dockVisiblePage(tab, dockPages[tab], openPath !== null, splitHistory)
   const workingDetail = visible && tab === 'changes' && (!docked || dockPage === 'code')
   useEffect(() => {
     if (!workingDetail || detailPath === undefined) return
@@ -1767,12 +1765,15 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
           fetchFileDiff={fetchReferenceDiff} fetchFileSides={fetchFileSides} /> : null}
         <WorkbenchChrome
           t={t} docked={docked} tab={tab} onTab={leaveTab}
-          source={{ t, worktrees, boundPath: binding?.worktreePath ?? null, sessionPath, statsPath, branch: stats.branch, onOpen: onOpenSource, onSwitch: leaveSource }}
+          source={{ t, worktrees, boundPath: binding?.worktreePath ?? null, sessionPath, statsPath, branch: stats.branch,
+            detached: stats.detached, onOpen: onOpenSource, onSwitch: leaveSource }}
           switcher={samePath(mainWorktreePath, stats.repoRoot) ? { t, branches, remoteBranches, worktrees,
             truncated: branchesTruncated || remoteBranchesTruncated, current: stats.detached ? '' : stats.branch,
             busy: busy !== null, onPick: row => { void runOp('switchBranch', switchPayload(row)) } } : null}
           settings={{ t, mode, family, onMode, onFamily, settings: style, onStyle }}
-          path={stats.worktreePath} view={referenceView(tab, shown, treeLoading && shown === null)} totals={body} pending={pending}
+          path={stats.worktreePath} worktreeRoot={stats.repoRoot ?? stats.worktreePath}
+          worktreeName={samePath(binding?.worktreePath, stats.repoRoot ?? stats.worktreePath) ? binding?.name : undefined}
+          view={referenceView(tab, shown, treeLoading && shown === null)} totals={body} pending={pending}
           detached={stats.detached} wrap={wrap} onWrap={onToggleWrap} maximized={maximized} onMaximize={onToggleMaximized}
           onRefresh={onRefresh} onClose={closeDrawer}
           syncMenu={tab === 'changes' && sync !== null && sync.hasRemote
@@ -1911,7 +1912,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
             <>
           <div ref={treeRef} className={css.treeCol} style={paneStyle(panes.tree)} data-gs-part="tree">
             {docked ? <DockListHeader t={t} history={tab === 'history' && !splitHistory} onBack={() => showDockPage('commits')}
-              canResume={activeFile !== null} onResume={() => showDockPage('code')} /> : null}
+              canResume={showDetail && activeFile !== null} onResume={() => showDockPage('code')} /> : null}
             <FileTree
               t={t}
               scopeKey={viewKey}
@@ -1919,7 +1920,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
               error={treeError}
               lead={tab === 'changes' ? t('workingTree') : undefined}
               files={tickedFiles}
-              active={active}
+              active={showDetail ? active : null}
               onSelect={selectAndReveal}
               collapsed={collapsed}
               onCollapsedChange={onCollapsedChange}
@@ -1956,7 +1957,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
             />
           </div>
           <PaneDivider label={t('resizeTree')} onDrag={paneDrag('tree', treeRef)} />
-          <div className={css.diffPane} data-gs-part="diff">
+          {showDetail ? <div className={css.diffPane} data-gs-part="diff">
             {activeFile === null ? null : docked ? (
               paneOwnsToolbar ? null : <EditorToolbar file={fileHeader} className={css.fileActionBar}>
                 <EditorMenu t={t} file={activeFile} />
@@ -2030,7 +2031,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
               ) : (
                 <div className={css.empty}>{t('noTextDiff')}</div>
               )}
-          </div>
+          </div> : null}
             </>
           )}
           </div>

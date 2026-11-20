@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { switchRows, type SwitchRow } from './branch-switch.ts'
 import { Elided, useDismissable } from './WorkbenchControls.tsx'
 import { WorktreeGlyph } from './WorktreeGlyph.tsx'
+import { useNameCopyMenu } from './NameCopyMenu.tsx'
 import type { Translate, WorktreeEntry } from './git-workbench-types.ts'
 import css from './GitWorkbenchPanel.module.css'
 
@@ -51,6 +52,7 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const rootRef = useDismissable(open, setOpen)
+  const copy = useNameCopyMenu(t)
 
   const rows = switchRows(branches, remoteBranches, worktrees, current, query)
   const pickable = (row: SwitchRow): boolean => !row.current && row.checkedOutAt === null
@@ -59,9 +61,10 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
   const remotes = rows.filter(row => row.track !== null)
 
   const choose = (row: SwitchRow): void => {
+    if (busy || !pickable(row)) return
     setOpen(false)
     setQuery('')
-    if (pickable(row)) onPick(row)
+    onPick(row)
   }
 
   const item = (row: SwitchRow): ReactNode => (
@@ -71,8 +74,9 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
       role="option"
       aria-selected={row.current}
       className={row.current ? `${css.refRow} ${css.refRowActive}` : css.refRow}
-      disabled={row.checkedOutAt !== null}
+      aria-disabled={busy || row.checkedOutAt !== null || row.current}
       title={row.checkedOutAt !== null ? t('switchHeldAt', { path: row.checkedOutAt }) : row.current ? t('switchCurrent') : row.name}
+      {...copy.bindings({ label: 'copyBranchName', value: row.name })}
       onClick={() => choose(row)}
     >
       {row.checkedOutAt !== null ? <WorktreeGlyph /> : <span className={css.refRowSpacer} />}
@@ -119,6 +123,7 @@ export function BranchSwitcher({ t, branches, remoteBranches, truncated, worktre
           </div>
         </div>
       ) : null}
+      {copy.menu}
     </div>
   )
 }

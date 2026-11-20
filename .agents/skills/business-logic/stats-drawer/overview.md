@@ -20,7 +20,7 @@
 
 浮层 chrome 分为三行：header（**分支胶囊就是 worktree 选择器本体**、齿轮下挂设置浮层、四个图标按钮 最大化/刷新/设置/关闭）、tabs、syncBar——分支名与 ↑↓ 计数全抽屉各只出现一次（曾各两处）。
 
-原生侧栏采用双行编辑栏：WorkbenchChrome 第一行保留来源、Radix 视图菜单、刷新和更多；仓库信息与独立分支操作位于来源面板，外观与同步位于更多。EditorToolbar 第二行合并文件选择、层级、块导航、上下文引用和编辑菜单，410px 以内换行。Changes 使用官方 CodeMirror unifiedMergeView 管理差异和折叠，CRLF 比较保留原始坐标，删除 widget 接入有界子编辑器。dock-layout 按页签保存导航，900px 以内列表与代码切换，更宽时可并排。History 由 use-history-layout 观察实际面板宽度，900px 以上固定左侧提交列表，右侧差异与文件列表按需切换，避免挤成三栏；更窄时回到提交→文件→代码导航。重排使用同一批组件，不重建编辑器；浮层仍使用读者保存的 columns/stacked 偏好。commitLayout 同时决定行形状、COMMIT_ROW_H 和泳道高度；观察器在卸载时断开。编辑器通过 CSS 隐藏以保留缓冲和撤销。提交区默认折叠。文件与代码引用通过已注册的输入来源 codec 序列化，并由公开消息节点渲染为可回跳的工作台标签。详见 [conversation-integration.md](conversation-integration.md)。
+原生侧栏采用双行编辑栏：WorkbenchChrome 第一行保留来源、Radix 视图菜单、刷新和更多；仓库信息与独立分支操作位于来源面板，外观与同步位于更多。EditorToolbar 第二行合并文件选择、层级、块导航、上下文引用和编辑菜单，410px 以内换行。Changes 使用官方 CodeMirror unifiedMergeView 管理差异和折叠，CRLF 比较保留原始坐标，删除 widget 接入有界子编辑器。dock-layout 按页签保存导航，900px 以内列表与代码切换，更宽时可并排。History 由 use-history-layout 观察实际面板宽度。900px 以上左侧固定提交列表，右侧先显示当前提交的文件，选中文件后加载差异。窄栏按提交→文件→代码导航。浮层使用浏览器保存的 columns/stacked 偏好。commitLayout 同时决定行形状、COMMIT_ROW_H 和泳道高度；观察器在卸载时断开。编辑器通过 CSS 隐藏以保留缓冲和撤销。提交区默认折叠。文件与代码引用通过已注册的输入来源 codec 序列化，并由公开消息节点渲染为可回跳的工作台标签。详见 [conversation-integration.md](conversation-integration.md)。
 
 ## API Entry Points（客户端 → 宿主 RPC）
 | RPC | 用途 |
@@ -59,7 +59,8 @@ flowchart LR
 - `WorkbenchReads` 在宿主跨标签页合并查询，限制并行 Git 读取。单工作树自动统计至少相隔 1 秒，每次完成后还留出上次读的耗时，期间保留一次补查。明确命中已知文件的通知可以按路径核对，路径不明、重命名或索引变更时核对整树。当前 diff 可独立刷新，同样的增删行数也会重读文件。
 - 点击会话头入口、展开仓库菜单、重新显示保留的侧栏标签或回到浏览器窗口时补读状态。同步菜单的 ahead 和 behind 来自同一个工作树统计快照。
 - 停靠栏的 `.dockSource` 先给视图、刷新和更多按钮预留位置，分支按钮的上限同时受选择器宽度和 420px 限制。悬停分支按钮可查看完整分支名和工作树路径。
-- **长名省略只让出头部**：`.elide/.elideHead/.elideTail` 两段式——叶段区分兄弟、必须存活；`flex` 收缩权重 head > tail（无斜杠的超长名仍能收缩而非撑破行）；禁止 `direction: rtl`（一个声明截左边，但会重排 Windows 路径的反斜杠）；分支名截断交给 CSS，`branch.slice(`/手补 `…` 被测试禁止（原 `shortBranch` 在 JS 里砍 21 字符：无视可用宽度，且砍掉的正是说清是哪个分支的尾部）
+- 右键会话头、来源按钮或列表中的分支名，打开复制菜单。工作树路径可右键复制目录名或根路径。`BranchSwitcher` 在主工作树提供 Git 分支切换，被其他工作树占用的行可复制名称。`Elided` 在面板内按可用宽度排版。
+- 会话头部的 `EnvCard` 通过 `sessionNameCounts` 和 `formatSessionName` 省略长分支名和工作树名。默认表达式 `^(.{12}).{2,}(.{11})$` 保留开头 12 个和结尾 11 个字符，悬停可查看全名。`SessionNameSettings` 支持预设和自定义两端字数，规则保存在浏览器的 `dsh-ui-gitworkbench:session-name-pattern`。
 - 用户 CSS 抓手是 `data-gs-part` 稳定属性（CSS Modules 哈希类名外部选不中）
 - **统一 diff（历史 / 对比）自带查找**（`diff-find.ts` 纯规则 + `use-diff-find.ts` 布线 + `DiffFindBar.tsx`）：Files 与**武装后**的 Changes 查找面板来自 CodeMirror——并排的那块经 `panels({ topContainer })` 挂进 `SideFindSeat`（`DiffFindBar.tsx`，`.sideScroll` 上方、只压工作树列，右侧让出滚动条槽），只搜缓冲区；**未武装**的并排与 unified pane 共用同一条 `DiffFindBar`，`findInSides` 两列先左后右，浏览器自带 Ctrl+F 搜不到未渲染的行。规则与 `search-count.ts` 同源——字面量、不分大小写、`MATCH_CAP` 5000 封顶且 `capped` 只在真有更多时为真；扫描**不在按键路径**（停顿 180ms 后走一遍），命中偏移保留（Enter / Shift+Enter 是索引步进、绕回），新查询落点是视口首行之后的第一个命中（`nearestHit`）；命中着色按**可视行**算（`rowHitRanges`，代价是视口的），`overlayHits` 在 `overlayRanges` 之上再切一层、保留颜色与词级标记。Ctrl/Cmd+F 挂在 `.diffWrap` 的 React `onKeyDown`（焦点在窗格内时生效），Esc 关闭并把焦点还给滚动容器（F7 仍可用）；`renderUnifiedCode`/`unifiedRowClass` 与 hit 类名住 `diff-cells.tsx`（`panel-modules.test.ts` 的 1100 行上限）
 - **历史过滤框每个按键的代价与已加载行数无关**：`CommitRow` 是 `memo`，`onSelectCommit` 直接传 `setCommitHash`（setter 身份稳定，包一层函数就白 memo 了），悬浮卡的精确时间只在卡**打开**时格式化，`formatCommitDate` 的 `Intl.DateTimeFormat` 按 locale+timeZone 缓存（构造一次 ~1.5ms，曾经每行每渲染一次：116 行 12 个按键脚本 449ms，其中 190ms 在构造器、120ms 在回收它们；改后 150ms）。探针 `scripts/verify_history_filter_perf.py`

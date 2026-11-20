@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { adjacentFiles, DOCK_PAGES, dockNavigate, dockVisiblePage } from '../src/client/dock-layout.ts'
 
 describe('docked navigation', () => {
-  it('reveals the selected commit diff beside the log without overwriting narrow navigation', () => {
-    expect(dockVisiblePage('history', 'commits', true, true)).toBe('code')
+  it('opens the selected commit file list beside the log without overwriting narrow navigation', () => {
+    expect(dockVisiblePage('history', 'commits', true, true)).toBe('files')
+    expect(dockVisiblePage('history', 'commits', false, true)).toBe('files')
     expect(dockVisiblePage('history', 'commits', true, false)).toBe('commits')
     expect(dockVisiblePage('history', 'files', true, true)).toBe('files')
     expect(dockVisiblePage('history', 'code', true, true)).toBe('code')

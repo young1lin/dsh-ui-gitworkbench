@@ -12,6 +12,16 @@
 .fileMenu button:not(:disabled):hover, .fileMenu button:focus-visible { background: var(--gs-raise); outline: none; }
 .fileMenu button > svg { flex: none; color: var(--gs-fg-dim); }
 .fileMenu button > span { min-width: 0; }
+.sessionCopyMenu {
+  --gs-panel: var(--dsw-alias-bg-card, Canvas);
+  --gs-fg: var(--dsw-alias-label-primary, CanvasText);
+  --gs-fg-dim: var(--dsw-alias-label-secondary, CanvasText);
+  --gs-border: var(--dsw-alias-border-l2, GrayText);
+  --gs-raise: var(--dsw-alias-interactive-bg-hover, ButtonFace);
+  --gs-r-control: 5px;
+  --gs-r-surface: 8px;
+  --gs-t-ui: 13px;
+}
 .fileMenuSeparator { height: 1px; margin: 5px 4px; background: var(--gs-border-soft); }
 .fileMenu button:disabled { opacity: 0.45; cursor: default; }
 .fileMenuPath { padding: 5px 10px 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--gs-fg-dim); font-size: var(--gs-t-dense); }

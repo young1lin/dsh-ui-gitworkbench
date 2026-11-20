@@ -10,6 +10,8 @@ import { samePath, splitPath } from './worktree-view.ts'
 import { BUSY_DELAY_MS, BUSY_HOLD_MS, holdRemaining, quietlyDisabled } from './op-feedback.ts'
 import { ChromeGlyph } from './ChromeGlyph.tsx'
 import { WorktreeGlyph } from './WorktreeGlyph.tsx'
+import { SessionNameSettings } from './SessionNameSettings.tsx'
+import { useNameCopyMenu } from './NameCopyMenu.tsx'
 import type { WorkbenchKey } from './locales.ts'
 import type { BlockAsk, GitFile, GitOpFailure, GitOpName, GitOpPayload, GitOpResult, SyncStatus, Translate, WorktreeEntry } from './git-workbench-types.ts'
 import css from './GitWorkbenchPanel.module.css'
@@ -158,22 +160,25 @@ interface SourceChipProps {
   /** What to name when the worktree list does not cover the active path — the
    *  branch the stats themselves report. */
   branch: string
+  detached: boolean
   onOpen: () => void
   onSwitch: (next: string) => void
 }
 
 export function SourceChip(props: SourceChipProps): ReactNode {
-  const { t, worktrees, branch, details } = props
+  const { t, worktrees, branch, details, detached } = props
+  const copy = useNameCopyMenu(t)
   if (worktrees.length < 2 && !details) {
     const label = branchLabel(branch, t('noBranch'))
     return (
-      <span className={css.headerBranch}>
+      <><span className={css.headerBranch} tabIndex={branch && !detached ? 0 : undefined}
+        {...copy.bindings({ label: 'copyBranchName', value: detached ? '' : branch })}>
         <WorktreeGlyph />
         <Elided text={label} className={css.refValue} title={label} />
-      </span>
+      </span>{copy.menu}</>
     )
   }
-  return <WorktreePicker {...props} />
+  return <WorktreePicker {...props} copy={copy} />
 }
 
 /**
@@ -191,7 +196,8 @@ export function SourceChip(props: SourceChipProps): ReactNode {
  * was repeating the name anyway. The full path stays one hover away on `title`,
  * and the header spells it out the moment a row is picked.
  */
-function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, branch, onOpen, onSwitch, details }: SourceChipProps): ReactNode {
+function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, branch, detached, onOpen, onSwitch, details, copy }:
+  SourceChipProps & { copy: ReturnType<typeof useNameCopyMenu> }): ReactNode {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const rootRef = useDismissable(open, setOpen)
@@ -218,6 +224,7 @@ function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, branc
         aria-expanded={open}
         aria-label={t(details ? 'repositoryMenu' : 'sourceLabel')}
         title={path ? `${label}\n${path}` : label}
+        {...copy.bindings({ label: 'copyBranchName', value: detached ? '' : branch })}
         onClick={() => {
           setOpen(!open)
           if (!open) onOpen()
@@ -240,7 +247,7 @@ function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, branc
             onChange={event => setQuery(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && first !== undefined) choose(first) }}
           />
-          <div className={css.refList} role="listbox" aria-label={t('sourceLabel')}>
+          <div className={css.refList} role="listbox" aria-label={t('chooseWorktree')}>
             {matched.map(entry => {
               const active = samePath(entry.path, statsPath)
               return (
@@ -251,6 +258,7 @@ function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, branc
                   aria-selected={active}
                   className={active ? `${css.refRow} ${css.refRowActive}` : css.refRow}
                   title={entry.path}
+                  {...copy.bindings({ label: 'copyBranchName', value: entry.branch })}
                   onClick={() => choose(entry)}
                 >
                   {samePath(boundPath, entry.path) ? <WorktreeGlyph /> : <span className={css.refRowSpacer} />}
@@ -265,6 +273,7 @@ function WorktreePicker({ t, worktrees, boundPath, sessionPath, statsPath, branc
           </> : null}
         </div>
       ) : null}
+      {copy.menu}
     </div>
   )
 }
@@ -411,6 +420,8 @@ export function SettingsMenu({ t, mode, family, onMode, onFamily, settings, onSt
               ))}
             </div>
           </div>
+
+          <SessionNameSettings t={t} />
 
           <div className={css.themeGroup}>
             <span className={css.themeLabel}>{t('themePalette')}</span>

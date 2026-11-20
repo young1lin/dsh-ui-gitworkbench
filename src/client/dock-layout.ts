@@ -10,9 +10,9 @@ export function dockNavigate(pages: DockPages, tab: WorkbenchTab, page: DockPage
   return { ...pages, [tab]: page }
 }
 
-/** The split log stays visible, so its landing page can show the first diff. */
+/** The split log stays visible beside the selected commit's files. */
 export function dockVisiblePage(tab: WorkbenchTab, page: DockPage, hasFile: boolean, splitHistory: boolean): DockPage {
-  const detail = tab === 'history' && splitHistory && page === 'commits' ? 'code' : page
+  const detail = tab === 'history' && splitHistory && page === 'commits' ? 'files' : page
   return detail === 'code' && !hasFile ? 'files' : detail
 }
 

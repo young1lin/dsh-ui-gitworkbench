@@ -1,8 +1,11 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { Translate, WorkbenchStats } from './git-workbench-types.ts'
 import { badgeRepeatsBranch } from './worktree-view.ts'
-import { branchLabel, Elided } from './WorkbenchControls.tsx'
+import { branchLabel } from './WorkbenchControls.tsx'
 import { WorktreeGlyph } from './WorktreeGlyph.tsx'
+import { formatSessionName, sessionNameCounts } from './session-name-format.ts'
+import { useSessionNamePattern } from './use-session-name-pattern.ts'
+import { useNameCopyMenu } from './NameCopyMenu.tsx'
 import css from './GitWorkbenchPanel.module.css'
 
 interface EnvCardProps { stats: WorkbenchStats; t: Translate; wtName: string | null; title: string; onClick: () => void }
@@ -15,13 +18,21 @@ export function EnvCard({ stats, t, wtName, title, onClick }: EnvCardProps): Rea
      worktree made outside dsh) the badge is the only thing naming the
      directory, so it stays — and its presence then means something. */
   const repeats = wtName !== null && badgeRepeatsBranch(stats.branch, wtName)
+  const pattern = useSessionNamePattern()
+  const counts = useMemo(() => sessionNameCounts(pattern), [pattern])
+  const label = branchLabel(stats.branch, t('noBranch'))
+  const display = (name: string): string => counts === null ? name : formatSessionName(name, counts)
+  const copy = useNameCopyMenu(t, true)
+  const worktreeName = { label: 'copyWorktreeName', value: wtName ?? '' } as const
+  const branch = { label: 'copyBranchName', value: stats.detached ? '' : stats.branch } as const
   return (
-    <button type="button" className={css.card} title={title} onClick={onClick}>
-      <span className={css.cardBranch}>
+    <><button type="button" className={css.card} title={[label, wtName, title].filter(Boolean).join('\n')} onClick={onClick}
+      onKeyDown={copy.bindings(branch, worktreeName).onKeyDown}>
+      <span className={css.cardBranch} onContextMenu={copy.bindings(branch).onContextMenu}>
         {repeats ? <WorktreeGlyph /> : null}
-        <Elided text={branchLabel(stats.branch, t('noBranch'))} className={css.cardBranchName} />
+        <span className={css.cardName} title={label}>{stats.branch === '' ? label : display(label)}</span>
       </span>
-      {wtName !== null && !repeats ? <span className={css.cardWt}><WorktreeGlyph />{wtName}</span> : null}
+      {wtName !== null && !repeats ? <span className={css.cardWt} onContextMenu={copy.bindings(worktreeName).onContextMenu}><WorktreeGlyph /><span className={css.cardName} title={wtName}>{display(wtName)}</span></span> : null}
       {stats.detached ? <span className={css.cardDetached}>detached</span> : null}
       {stats.ahead > 0 ? <span className={css.cardAhead} title={t('aheadTitle', { count: stats.ahead })}>↑{stats.ahead}</span> : null}
       {stats.behind > 0 ? <span className={css.cardBehind} title={t('behindTitle', { count: stats.behind })}>↓{stats.behind}</span> : null}
@@ -33,6 +44,6 @@ export function EnvCard({ stats, t, wtName, title, onClick }: EnvCardProps): Rea
           <span className={css.cardFiles}>{t('files', { count: stats.files.length })}</span>
         </>
       ) : null}
-    </button>
+    </button>{copy.menu}</>
   )
 }

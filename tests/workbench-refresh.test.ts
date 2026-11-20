@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GitWorkbenchPanel, type WorkbenchProps } from '../src/client/GitWorkbenchPanel.tsx'
-import type { GitFile, Translate, WorkbenchStats, WorktreeBinding, WorktreeStatus } from '../src/client/git-workbench-types.ts'
+import type { GitCommit, GitFile, Translate, WorkbenchStats, WorktreeBinding, WorktreeStatus } from '../src/client/git-workbench-types.ts'
 import { en } from '../src/client/locales.ts'
 import { MIN_AUTO_INTERVAL_MS, REFRESH_BATCH_MS, WorkbenchQuery } from '../src/client/workbench-query.ts'
 import type { WorktreeFrame } from '../src/workbench-change.ts'
@@ -27,20 +27,32 @@ afterEach(async () => {
   await act(async () => root.unmount())
   document.body.replaceChildren()
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 const path = 'C:/repo'
 const branch = 'feature/example-workbench-change'
+const heldBranch = 'feature/other-worktree'
+const otherRoot = `${path}/.agents/worktrees/other`
 const main: GitFile = { path: 'main.go', status: 'modified', addedLines: 1, deletedLines: 1, binary: false, unstaged: true }
-const stats = (files: readonly GitFile[], ahead = 0): WorkbenchStats => ({
-  worktreePath: path, repoRoot: path, branch, files, diff: '', commits: [],
+const stats = (files: readonly GitFile[], ahead = 0, root = path): WorkbenchStats => ({
+  worktreePath: root, repoRoot: root, branch, files, diff: '', commits: [],
   ahead, behind: 0, detached: false, modifiedFiles: files.length, addedFiles: 0, deletedFiles: 0,
   addedLines: files.length, deletedLines: files.length,
 })
 const t: Translate = (key, vars = {}) => en[key].replace(/\{(\w+)\}/g, (match, field) => String(vars[field] ?? match))
 const content = (id: string) => document.getElementById(id)!.textContent
 const click = (button: HTMLElement) => act(async () => { button.click() })
+const contextMenu = (element: HTMLElement) => act(async () => {
+  element.dispatchEvent(new window.MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }))
+})
+const buttonNamed = (root: ParentNode, label: string) => Array.from(root.querySelectorAll('button'))
+  .find(button => button.textContent === label)!
+const openMenu = (label: string) => act(async () => {
+  document.querySelector<HTMLButtonElement>(`#workbench button[aria-label="${label}"]`)!
+    .dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+})
 const advance = (ms = REFRESH_BATCH_MS) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
 function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
@@ -57,12 +69,14 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
   })
   const change = (paths: readonly string[] | null, metadata = false) => emit({ type: 'change', change: { paths, metadata } })
   const openDock = vi.fn(() => true)
-  const fetchStats = vi.fn<WorkbenchProps['fetchStats']>(async () => stats(files, ahead))
+  const fetchStats = vi.fn<WorkbenchProps['fetchStats']>(async root => stats(files, ahead, root))
   const fetchWorktreeStatus = vi.fn<WorkbenchProps['fetchWorktreeStatus']>(async () => ({
-    binding, branches: [branch], branchesTruncated: false, remoteBranches: [], remoteBranchesTruncated: false,
-    mainWorktreePath: path, repoRoot: path, worktrees: [{ path, branch, head: 'abc123' }],
+    binding, branches: [branch, heldBranch, 'free-branch'], branchesTruncated: false, remoteBranches: [], remoteBranchesTruncated: false,
+    mainWorktreePath: path, repoRoot: path, worktrees: [{ path, branch, head: 'abc123' }, { path: otherRoot, branch: heldBranch, head: 'def456' }],
   }))
-  const fetchCommits = vi.fn(async () => ({ commits: [], hasMore: false }))
+  const fetchCommits = vi.fn<WorkbenchProps['fetchCommits']>(async () => ({ commits: [], hasMore: false }))
+  const fetchCommitStats = vi.fn<WorkbenchProps['fetchCommitStats']>(async () => null)
+  const fetchFileDiff = vi.fn<WorkbenchProps['fetchFileDiff']>(async () => '')
   const runGitOp = vi.fn<WorkbenchProps['runGitOp']>(async op => {
     if (op === 'discardFile') files = []
     if (op === 'push') ahead = 0
@@ -84,7 +98,7 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
     reopenChanges, fetchStats, runGitOp, fetchWorktreeStatus,
     fetchDiscardPlan: async () => ({ kind: 'plan', plan: { effect: 'restore', irreversible: true } }),
     fetchSync: async () => ({ branch, ahead, behind: 0, upstream: `origin/${branch}`, hasRemote: true, detached: false }),
-    fetchStyle: async () => null, fetchCommits, fetchFileDiff: async () => '', fetchFileSides,
+    fetchStyle: async () => null, fetchCommits, fetchCommitStats, fetchFileDiff, fetchFileSides,
   } as WorkbenchProps
   const render = () => act(async () => {
     root.render(createElement('div', null,
@@ -93,7 +107,7 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
     ))
   })
   return {
-    fetchStats, fetchWorktreeStatus, fetchCommits, fetchFileSides, openDock, reopenChanges, runGitOp, render, emit, change,
+    fetchStats, fetchWorktreeStatus, fetchCommits, fetchCommitStats, fetchFileDiff, fetchFileSides, openDock, reopenChanges, runGitOp, render, emit, change,
     start: async () => { await render(); await advance() },
     setText: (next: string) => { text = next },
     setFiles: (...next: GitFile[]) => { files = next },
@@ -237,4 +251,115 @@ it('rechecks and attempts to reopen an unavailable watcher on focus', async () =
   expect(app.reopenChanges).toHaveBeenCalledWith(path)
   expect(app.fetchStats).toHaveBeenCalledOnce()
   expect(content('workbench')).toContain(main.path)
+})
+
+it('keeps the wide log beside the new commit file list and loads a diff only after a file opens', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1400)
+  const app = fixture()
+  const newest: GitCommit = { hash: 'a'.repeat(40), subject: 'newest change', body: '', when: 'today' }
+  const older: GitCommit = { hash: 'b'.repeat(40), subject: 'older change', body: '', when: 'yesterday' }
+  app.fetchCommits.mockResolvedValue({ commits: [newest, older], hasMore: false })
+  app.fetchCommitStats.mockImplementation(async (_root, hash) => ({
+    ...stats([{ ...main, path: hash === newest.hash ? 'newest.go' : 'older.go' }]),
+    commits: [hash === newest.hash ? newest : older],
+  }))
+  await app.start()
+  await openMenu(en.tabsLabel)
+  const history = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'))
+    .find(item => item.textContent === en.tabHistory)!
+  await click(history)
+  const dock = document.querySelector<HTMLElement>('#workbench [data-history-split]')!
+  const tree = () => dock.querySelector<HTMLElement>('[data-gs-part="tree"]')!
+  const diff = () => dock.querySelector('[data-gs-part="diff"]')
+  expect(dock.dataset.dockPage).toBe('files')
+  expect(tree().textContent).toContain('newest.go')
+  expect(diff()).toBeNull()
+  expect(app.fetchFileDiff).not.toHaveBeenCalled()
+
+  await click(Array.from(tree().querySelectorAll('button')).find(button => button.textContent?.includes('newest.go'))!)
+  expect(dock.dataset.dockPage).toBe('code')
+  expect(diff()).not.toBeNull()
+  expect(app.fetchFileDiff).toHaveBeenCalledWith(path, 'newest.go', newest.hash, undefined, expect.any(AbortSignal))
+
+  await click(Array.from(dock.querySelectorAll<HTMLElement>('[role="option"]')).find(row => row.textContent?.includes(older.subject))!)
+  expect(dock.dataset.dockPage).toBe('files')
+  expect(tree().textContent).toContain('older.go')
+  expect(tree().textContent).not.toContain('newest.go')
+  expect(diff()).toBeNull()
+  expect(app.fetchFileDiff).toHaveBeenCalledOnce()
+})
+
+it('shortens only the session header and copies the full names from their context menus', async () => {
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+  const app = fixture()
+  const name = 'sample-worktree-with-an-extra-long-name'
+  const root = `${path}/.agents/worktrees/${name}`
+  app.setBinding({ repoRoot: path, worktreePath: root, name, enteredAt: '2026-11-19T00:00:00Z' })
+  await app.start()
+  await advance()
+  const chip = document.querySelector<HTMLButtonElement>('#summary button')!
+  const source = document.querySelector<HTMLButtonElement>(`button[aria-label="${en.repositoryMenu}"]`)!
+  expect(chip.textContent).toContain(`${branch.slice(0, 12)}…${branch.slice(-11)}`)
+  expect(chip.textContent).toContain(`${name.slice(0, 12)}…${name.slice(-11)}`)
+  expect(chip.title).toContain(name)
+  expect(source.textContent).toContain(branch)
+  await contextMenu(chip.querySelector<HTMLElement>(`[title="${branch}"]`)!)
+  await click(buttonNamed(document, en.copyBranchName))
+  expect(copy).toHaveBeenLastCalledWith(branch)
+  await contextMenu(source)
+  expect(source.getAttribute('aria-expanded')).toBe('false')
+  await click(buttonNamed(document, en.copyBranchName))
+  expect(copy).toHaveBeenLastCalledWith(branch)
+
+  await click(source)
+  expect(buttonNamed(document, en.copyBranchName)).toBeUndefined()
+  const displayedPath = document.querySelector<HTMLElement>(`#workbench [title="${root}"]` )!
+  for (const [label, value] of [[en.copyWorktreeName, name], [en.copyWorktreePath, root]]) {
+    await contextMenu(displayedPath)
+    await click(buttonNamed(document, label))
+    expect(copy).toHaveBeenLastCalledWith(value)
+  }
+  const other = Array.from(document.querySelectorAll<HTMLElement>('#workbench [role="option"]'))
+    .find(row => row.textContent === heldBranch)!
+  await contextMenu(other)
+  await click(buttonNamed(document, en.copyBranchName))
+  expect(copy).toHaveBeenLastCalledWith(heldBranch)
+  expect(other.getAttribute('aria-selected')).toBe('false')
+  expect(app.runGitOp).not.toHaveBeenCalled()
+  await click(source)
+  await openMenu(en.dockMore)
+  const settings = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    .find(item => item.textContent === en.settings)!
+  await click(settings)
+  const presets = document.querySelector('[data-gs-part="settings"]')!
+  await click(Array.from(presets.querySelectorAll('button')).find(button => button.textContent === en.sessionNameKeepEnd)!)
+  expect(chip.textContent).toContain(`…${branch.slice(-23)}`)
+  expect(source.textContent).toContain(branch)
+  expect(localStorage.getItem('dsh-ui-gitworkbench:session-name-pattern')).toBe('^(.{0}).{2,}(.{23})$')
+  await click(Array.from(presets.querySelectorAll('button')).find(button => button.textContent === en.sessionNameKeepBoth)!)
+})
+
+it('lets an occupied branch be copied while preventing checkout from the main worktree', async () => {
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+  const app = fixture()
+  await app.start()
+  await click(document.querySelector<HTMLButtonElement>(`button[aria-label="${en.repositoryMenu}"]`)!)
+  await click(document.querySelector<HTMLButtonElement>(`button[aria-label="${en.switchBranch}"]`)!)
+  const switcher = document.querySelector<HTMLElement>(`[role="listbox"][aria-label="${en.switchBranch}"]`)!
+  const held = Array.from(switcher.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+    .find(row => row.textContent === heldBranch)!
+  expect(held.getAttribute('aria-disabled')).toBe('true')
+  expect(held.title).toContain(otherRoot)
+  await click(held)
+  expect(app.runGitOp).not.toHaveBeenCalled()
+  await act(async () => {
+    held.focus()
+    held.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+  })
+  await click(buttonNamed(document, en.copyBranchName))
+  expect(copy).toHaveBeenCalledExactlyOnceWith(heldBranch)
+  expect(document.activeElement).toBe(held)
+  expect(app.runGitOp).not.toHaveBeenCalled()
+  await click(buttonNamed(switcher, 'free-branch'))
+  expect(app.runGitOp).toHaveBeenCalledExactlyOnceWith('switchBranch', path, { branch: 'free-branch' }, expect.any(AbortSignal))
 })
