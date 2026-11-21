@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AnnotationStore, captureAnnotation, insertAnnotations, parseAnnotationBatch, serializeAnnotationBatch } from '../src/client/annotations.ts'
+import { annotationItemsForDraft, AnnotationStore, captureAnnotation, insertAnnotations, parseAnnotationBatch, serializeAnnotationBatch } from '../src/client/annotations.ts'
 import { annotationInputSource, annotationRule } from '../src/client/annotation-source.ts'
 import type { WorkbenchReference } from '../src/client/workbench-reference.ts'
 
@@ -46,6 +46,16 @@ describe('annotation capture and bounded pending state', () => {
     store.edit('one', snapshot[0]!.id); store.write('one', 'updated'); store.save('one')
     store.complete('one', snapshot)
     expect(store.get('one').items[0]?.note).toBe('updated')
+  })
+  it('inserts an active edit instead of its saved version and preserves subsequent changes', () => {
+    const store = new AnnotationStore()
+    store.begin('one', ref()); store.write('one', 'saved'); store.save('one')
+    store.edit('one', store.get('one').items[0]!.id); store.write('one', 'editing')
+    const captured = store.get('one')
+    expect(annotationItemsForDraft(captured).map(item => item.note)).toEqual(['editing'])
+    store.write('one', 'newer edit')
+    store.complete('one', captured.items, captured.editing)
+    expect(store.get('one')).toMatchObject({ items: [], editing: { note: 'newer edit' } })
   })
   it('does not serialize captured code again while typing a note', () => {
     const store = new AnnotationStore()

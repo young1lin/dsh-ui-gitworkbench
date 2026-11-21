@@ -8,7 +8,7 @@
 - Core entry: `src/client/index.ts` 的 `apply(ctx)` → `ctx.slots.inject('conversation.session.header.actions', ...)`
 - Core service: `GitWorkbenchPanel.tsx`（面板状态编排）+ `DiffViews.tsx` / `ChangesFileTree.tsx` / `CommitHistory.tsx` / `WorkbenchControls.tsx`（功能渲染）
 - Core state: 宿主 `~/.dsh/gitworkbench-style.json`（背景/CSS）、localStorage（宽度/主题）
-- Most-changed spots: `GitWorkbenchPanel.tsx`、`GitWorkbenchPanel.module.css`（14 套调色板）
+- Most-changed spots: `GitWorkbenchPanel.tsx`、`GitWorkbenchPanel.module.css`（16 套调色板）
 - High-risk spots: 后台刷新保留树的展开和选中状态。CSS 栈序、同优先级修饰类和 diff 容量上限见下文。
 
 ## Business Overview
@@ -49,8 +49,8 @@ flowchart LR
 - 分支菜单按最近提交加载候选。候选截断时，`searchBranches` 先在完整引用列表匹配，再限制返回条数。分支占用取搜索时的工作树列表，查看对应工作树只切换显示来源。
 - 词级高亮 = 相邻 −/+ 行 token LCS（`attachWordRanges`，>200k 单元格退化整行）；语法色 = Shiki 本地包（`highlight.ts`，语法按需分包）
 - **side-by-side 两列用整文件 pass，不用逐行 re-lex**：每列即整文件（`-U1000000` 单 hunk），`highlightWindow` 的 re-lex 是 unified diff 的重建规则，误用会把块注释无星号续行的散文涂成关键字；两列与编辑器统一 `highlightRange`（左右列缓存键分开）。Shiki 按 `\r?\n` 切分，CRLF 的 CR 不进 token，`runsOf` 把丢掉的尾部补回最后一个 run（一行的 runs 必须拼回该行）。守卫用 AST 提取调用名（`tests/side-pane-syntax.test.ts`，README §6.24）
-- **回车必须画出来**（`cr-mark.ts`）：diff 行文本原样携带 CR 字节（按块暂存/撤回的 patch 往返需要它），而浏览器对 CR 不着墨——只改行尾的变更两侧渲染成一模一样的文本。渲染时在每个 CR 处画 U+240D `␍`：side pane 逐个交错（它没有按字符偏移定位的浮层）；unified 只画行尾（词级范围是行内字符偏移，行中插字形会推偏它们）。无 CR 的行只多付一次 `includes`。编辑仍拒绝 CRLF（`armRefusal`），两条拒绝提示（`crlfNotice`/`fileReadOnlyCrlf`）都建议统一成 LF
-- 主题 7 族 × 亮暗（`themes.ts` `THEME_FAMILIES` ↔ CSS `[data-gs-theme]` 选择器，`tests/theme-palettes.test.ts` 互扣）；明暗默认跟随 dsh 宿主 `body` 属性而非 `prefers-color-scheme`
+- **行尾样式**：常规 CRLF 的回车不占代码行，行尾类型或转换显示在顶部。差异模型保留原始字节，块暂存与撤回依旧使用 Git patch。编辑缓冲使用 LF，保存时恢复原文件的 LF 或 CRLF。混合行尾、旧式 CR 和有损编码以只读方式呈现。
+- 主题 8 族 × 亮暗（`themes.ts` 的 `THEME_FAMILIES` 与 CSS `[data-gs-theme]` 选择器由 `tests/theme-palettes.test.ts` 互相核对）。明暗根据 DSH 宿主的 `body[data-ds-dark-theme]` 解析。DeepSeek Harness 在双方明暗一致时读取实时宿主界面、文件差异和 Shiki token，固定为相反明暗时使用该模式的 DSH 内置色值。
 - **每套调色板必须定义完整核心 token 集**：漏一个不报错——它会继承上一主题留在 `.overlay` 上的值，渲染成两主题混色（`theme-palettes.test.ts` 守完整性）。GitHub 两套逐值对住 Primer `diffBlob`（暗色 alpha 已在 `#0d1117` 上拍平，见 `drawer-chrome.test.ts` 的 `GITHUB_DIFF`）；IDEA 套读自 New UI 界面而非公开 token 文件，精度不同（源码注释写明）
 - **同步条把状态穿在按钮上**：`behind>0` → Pull 染 `--gs-warn` 且计数进按钮；`ahead>0` → Push 染 `--gs-add`；无 upstream → 首推变实心 Publish（accent）；Fetch **永远中性**（只读无新闻可报，`.btnFetch` 变体被测试禁止存在——留一个安静，另两个才读得出是信号）。pull 策略选择器焊在 Pull 上（segmented）：它是 Pull 的参数，不是第三个动作。变体类 `btnAhead/btnBehind/btnPrimary/headerPicker` 只染色绝不声明几何（height/padding/font-size/border-radius/line-height）
 - **快速操作不眨眼**：勾选即 git 调用，`running` 立即置禁用是对的（防第二次调用），但 ~150ms 的 `opacity:.45` 是眨眼不是反馈——凡被 `running` 新禁用的控件必须带 `data-quiet`，由样式表 `[data-quiet]:disabled { opacity: 1 }` 压掉变暗；因自身原因不可用的（如无 upstream 的 Pull）**不** quiet（`quietlyDisabled(running, sustained, noUpstream)`），否则不可用看起来可用、随操作变老再暗又是新闪烁
@@ -61,7 +61,7 @@ flowchart LR
 - 点击会话头入口、展开仓库菜单、重新显示保留的侧栏标签或回到浏览器窗口时补读状态。同步菜单的 ahead 和 behind 来自同一个工作树统计快照。
 - 停靠栏的 `.dockSource` 先给视图、刷新和更多按钮预留位置，分支按钮的上限同时受选择器宽度和 420px 限制。悬停分支按钮可查看完整分支名和工作树路径。
 - 右键会话头、来源按钮或列表中的分支名，打开复制菜单。工作树路径可右键复制目录名或根路径。`BranchSwitcher` 在主工作树提供 Git 分支切换，被其他工作树占用的行可复制名称。`Elided` 在面板内按可用宽度排版。
-- 会话头部的 `EnvCard` 通过 `sessionNameCounts` 和 `formatSessionName` 省略长分支名和工作树名。默认表达式 `^(.{12}).{2,}(.{11})$` 保留开头 12 个和结尾 11 个字符，悬停可查看全名。`SessionNameSettings` 支持预设和自定义两端字数，规则保存在浏览器的 `dsh-ui-gitworkbench:session-name-pattern`。
+- 会话头部的 `EnvCard` 通过 `sessionNameCounts` 和 `formatSessionName` 省略长分支名和工作树名。默认表达式 `^(.{12}).{2,}(.{11})$` 保留开头 12 个和结尾 11 个字符，悬停可查看全名。`SessionNameSettings` 预览所选预设或自定义表达式，点击「应用规则」后将规则保存到浏览器的 `dsh-ui-gitworkbench:session-name-pattern`。
 - 用户 CSS 抓手是 `data-gs-part` 稳定属性（CSS Modules 哈希类名外部选不中）
 - **统一 diff（历史 / 对比）自带查找**（`diff-find.ts` 纯规则 + `use-diff-find.ts` 布线 + `DiffFindBar.tsx`）：Files 与**武装后**的 Changes 查找面板来自 CodeMirror——并排的那块经 `panels({ topContainer })` 挂进 `SideFindSeat`（`DiffFindBar.tsx`，`.sideScroll` 上方、只压工作树列，右侧让出滚动条槽），只搜缓冲区；**未武装**的并排与 unified pane 共用同一条 `DiffFindBar`，`findInSides` 两列先左后右，浏览器自带 Ctrl+F 搜不到未渲染的行。规则与 `search-count.ts` 同源——字面量、不分大小写、`MATCH_CAP` 5000 封顶且 `capped` 只在真有更多时为真；扫描**不在按键路径**（停顿 180ms 后走一遍），命中偏移保留（Enter / Shift+Enter 是索引步进、绕回），新查询落点是视口首行之后的第一个命中（`nearestHit`）；命中着色按**可视行**算（`rowHitRanges`，代价是视口的），`overlayHits` 在 `overlayRanges` 之上再切一层、保留颜色与词级标记。Ctrl/Cmd+F 挂在 `.diffWrap` 的 React `onKeyDown`（焦点在窗格内时生效），Esc 关闭并把焦点还给滚动容器（F7 仍可用）；`renderUnifiedCode`/`unifiedRowClass` 与 hit 类名住 `diff-cells.tsx`（`panel-modules.test.ts` 的 1100 行上限）
 - **历史过滤框每个按键的代价与已加载行数无关**：`CommitRow` 是 `memo`，`onSelectCommit` 直接传 `setCommitHash`（setter 身份稳定，包一层函数就白 memo 了），悬浮卡的精确时间只在卡**打开**时格式化，`formatCommitDate` 的 `Intl.DateTimeFormat` 按 locale+timeZone 缓存（构造一次 ~1.5ms，曾经每行每渲染一次：116 行 12 个按键脚本 449ms，其中 190ms 在构造器、120ms 在回收它们；改后 150ms）。探针 `scripts/verify_history_filter_perf.py`
@@ -80,7 +80,7 @@ flowchart LR
 - **CSS 栈序是序关系不是数字表**：`.drawer > .header > .tabs > .compareBar > .syncBar` 的 z-index 必须沿 DOM 序**严格递减**，最低一条 bar 仍 > `.body`（z-index 1）。popover 只向下弹，上方 bar 的菜单必须压过下方一切 bar。曾三次踩坑：bar 与 `.body` 同层菜单被吃；全部 bar 同为 20 时上层菜单被下层吸掉；header 与 tabs 打平 23 时后者（源码序靠后的兄弟）吞掉 worktree 菜单——**同值即输**，测试因此断言严格递减而非硬编码数字
 - **逐处变更导航的两条不变式**（`client/diff-nav.ts`）：①**留出的上文必须加回去**——落点停在变更上方 3 行（`NAV_PEEK_PX=60`）好让上一行可见，但下一次算「下一处」时若不把这 60px 加回锚点，刚落到的那块仍然算「在视口顶之下」,每次按都停在同一块（`anchorFor`/`scrollTopFor` 成对存在就是为这个；变异测试会得到 `[0,0,0]`）。②**文件末尾的块滚不到 peek 线**——滚动条先到底，`scrollTop` 不再变化，视口就无法表达「我在哪」,于是永远绕不回第一块。解法是 `anchorFrom`:视口没动过就改用「上次落到的块」当锚点，手滚一下立即交还给视口。**这条纯测试预测不到**（纯模型没有地板），是 live 探针 `verify_diff_nav.py` 抓出来的
 - **`.sidePane` 必须 `tabIndex={-1}`**,否则 F7 收不到：处理器挂在 pane 上，而 diff 文本不可聚焦，点它焦点留在 body,React 的 onKeyDown 路径里根本没有 pane
-- **可编辑必须自己说出来**：Files 页签的编辑器是**打开即可写**（没有 arm 按钮），而等宽文本本身长得不像输入框——读者只能靠「敲一下试试」来判断，而只读文件（CRLF / 非 UTF-8，`armRefusal`）会把这一敲**默默吃掉**。所以 `.cmHost[data-editable]::before` 在编辑器最左侧画一条 2px 竖线：静息 0.32、`:focus-within` 满亮（顺带说明「键盘焦点在这个面板」）。关键是这条线的开关与 `EditorState.readOnly` **同源于一个布尔**(`CodeEditor` 里的 `editable`)——一个亮着却拒收按键的面板比没有提示更糟；`tests/editable-cue.test.ts` 守的就是这个同源关系（已做变异测试），live 探针 `verify_editable_cue.py` 量的是 `::before` 真的被画出来
+- **可编辑必须自己说出来**：Files 页签的编辑器是**打开即可写**（没有 arm 按钮），而等宽文本本身长得不像输入框——读者只能靠「敲一下试试」来判断，而只读文件（混合行尾 / CR / 非 UTF-8，`armRefusal`）会把这一敲**默默吃掉**。所以 `.cmHost[data-editable]::before` 在编辑器最左侧画一条 2px 竖线：静息 0.32、`:focus-within` 满亮（顺带说明「键盘焦点在这个面板」）。关键是这条线的开关与 `EditorState.readOnly` **同源于一个布尔**(`CodeEditor` 里的 `editable`)——一个亮着却拒收按键的面板比没有提示更糟；`tests/editable-cue.test.ts` 守的就是这个同源关系（已做变异测试），live 探针 `verify_editable_cue.py` 量的是 `::before` 真的被画出来
 - **图片渲染必须走 `<img src="blob:">`，绝不内联 SVG**：HTML 规范定义 `<img>` 内的文档是 *non-scripted context*——`<script>` 不执行、事件属性不触发、外部引用不加载。这条规范保证（而非某个消毒库）才是 SVG 能安全显示的原因；内联同一段 markup 会把三条保证全部交出去。blob 而非 `data:` URI：DOM 里只留一个短串，且**可以 revoke**——不 revoke 的 blob URL 会把字节钉死到文档生命周期，翻五十张截图就留五十份
 - **魔数只是第一道闸，浏览器解码器才是终审**：宿主说"这些字节自称是 PNG"，只有解码器能说"它真的是"。所以 `onError` 必须有话说（`imageBroken`），空框比错话更像 bug
 - **SVG 判定必须结构化跳过 prologue，不能 `indexOf('<svg')`**：扫 12.5 万个真实文件发现两类反例——(1) DOCTYPE 带**内部子集** `[ <!ATTLIST …> ]`，子集里的声明自带 `>`，扫到第一个 `>` 会停在子集中间（matplotlib `hand.svg` 就是，曾是唯一漏网）；(2) **148 个 `.svelte`** 文件正文第一个元素就是 `<svg>`——它们是"关于图标的代码"，作者打开是要读代码的。签名分不出这两者，**文件名可以**，所以 SVG 预览同时要求名字是 `.svg`
@@ -88,7 +88,7 @@ flowchart LR
 - **对源码文本做断言的三条纪律**（本仓库已两次被注释骗过）：先剥注释（CSS/TSX 注释会被吞进"选择器"或被数成出现次数）；miss 读作 pass，必须 `rules.length > 0` 兜底（曾因正则限定后循环跑零次而"全绿"）；新断言做变异验证（改掉被守代码确认变红）
 - Playwright 对此 UI：禁 `networkidle`（长连 WebSocket）；哈希类名用 `[class*=local]`；无头默认英文词典（zh/en 双匹配）
 - 客户端 `@deepseek-ai/*` 必须 `import type`（bundle 纯度门）
-- **CRLF「不显示」是渲染问题，不是过滤**：CHANGES 树逐字来自 `git status`（不过滤行尾），CRLF 文件一定在列表里；「看不见」的是 CR 字节本身——HTML 文本节点里 CR 零宽，行尾改写在视觉上等于没发生（实测：LF→CRLF 整文件改写，3 行 change 行左右两侧文本逐字节相同）。修法是把字节画出来（`cr-mark.ts`），**不是**剥掉它——剥掉会毁掉 patch 往返，且 `core.autocrlf=true` 的检出里 git 的 diff 本来就干净，剥行尾救不了那种「diff 干净但磁盘是 CRLF」的编辑拒绝
+- **行尾转换**：CHANGES 树来自 Git 状态，显示层归并普通行尾标记。保存的版本使用 Git 差异给合并视图定位，避免大文件里近似字符对齐误标未改代码。Git 配置的 clean 过滤可能把不同磁盘字节视为相同，编辑保存用未经过滤的 blob 哈希识别变化。
 - `commitStats` 可按不可变 hash 缓存。工作区 `stats` 只持有订阅期间最新的显示结果，每次刷新都向宿主重新读取。
 
 ## Related Docs

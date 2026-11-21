@@ -82,7 +82,7 @@ import { PaneDivider, usePaneDrag } from './PaneDivider.tsx'
 import { EnvCard } from './EnvCard.tsx'
 import {
   blockDiscardBodyText, CommitBox, CompareBar, DiscardConfirm, discardBodyText,
-  opMessage, RefPicker, SyncBar,
+  FolderDiscardContents, opMessage, RefPicker, SyncBar,
 } from './WorkbenchControls.tsx'
 import { switchPayload } from './branch-switch.ts'
 import type { BranchSearchResult, SearchBranches } from './git-workbench-types.ts'
@@ -93,6 +93,7 @@ import { warmHighlighter } from './highlight.ts'
 import { parseLogQuery } from './log-filter-query.ts'
 import { useHistoryList } from './use-history-list.ts'
 import { nextAfterPlan, type DiscardAnswer, type DiscardPreview } from './discard-flow.ts'
+import type { FolderDiscardAnswer, FolderDiscardPlan } from '../discard-folder.ts'
 import { isPhantomModified } from './diff-model.ts'
 import { NO_PATHS, preferredFile } from './active-file.ts'
 import type { LogFilter } from '../log-filter.ts'
@@ -116,6 +117,7 @@ import type { DockPresentation } from './workbench-dock.ts'
 import type { RefreshMode, WorkbenchQuery } from './workbench-query.ts'
 import type { WorktreeFrame } from '../workbench-change.ts'
 import { affectsFile } from './worktree-view.ts'
+import type { CompareBlameSource, FetchRevisionBlame } from './compare-blame.ts'
 
 export type WorkbenchProps = PropsRuntime<'conversation.session.header.actions'> & {
   readonly annotations?: AnnotationStore
@@ -136,6 +138,7 @@ export type WorkbenchProps = PropsRuntime<'conversation.session.header.actions'>
   /** Save the editor buffer, checked against the sha it opened with. */
   readonly writeChecked: (worktreePath: string | undefined, path: string, text: string, expectedSha: string, signal: AbortSignal) => Promise<WriteResult | null>
   readonly fetchBlame: (worktreePath: string | undefined, path: string, signal: AbortSignal) => Promise<BlameAnswer | null>
+  readonly fetchRevisionBlame: FetchRevisionBlame
   /** One file's bytes, when they are an image. Null when the host half is
    *  older than this client: the view then falls back to the text answer. */
   readonly fetchFileImage: (worktreePath: string | undefined, path: string, signal: AbortSignal) => Promise<FileImage | null>
@@ -167,6 +170,7 @@ export type WorkbenchProps = PropsRuntime<'conversation.session.header.actions'>
   /** What rolling this file back WOULD do, read fresh so the confirmation
    *  states the consequence based on the current file state. */
   readonly fetchDiscardPlan: (worktreePath: string | undefined, path: string, signal: AbortSignal) => Promise<DiscardAnswer>
+  readonly fetchDiscardFolderPlan: (worktreePath: string | undefined, folder: string, signal: AbortSignal) => Promise<FolderDiscardAnswer | 'host-outdated'>
 }
 
 /**
@@ -376,7 +380,7 @@ function useWorkbenchQuery<T>(query: WorkbenchQuery<T>, key: string, read: (sign
   return [useSyncExternalStore(subscribe, getSnapshot), refresh] as const
 }
 
-export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQuery, worktreeQuery, subscribeToChanges, reopenChanges, openDock, sessionId, useSessions, inputActions, referenceBridge, t, fetchStats, fetchFileDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, fetchWorktreeStatus, fetchCommitStats, fetchCommits, fetchAuthors, fetchRepoTree, fetchIgnoredDir, fetchCompare, searchBranches, clearMissingWorktreeBinding, fetchStyle, saveStyle, fetchSync, runGitOp, fetchDiscardPlan }: WorkbenchProps) {
+export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQuery, worktreeQuery, subscribeToChanges, reopenChanges, openDock, sessionId, useSessions, inputActions, referenceBridge, t, fetchStats, fetchFileDiff, fetchFileSides, writeChecked, fetchBlame, fetchRevisionBlame, fetchFileImage, fetchRevImage, fetchWorktreeStatus, fetchCommitStats, fetchCommits, fetchAuthors, fetchRepoTree, fetchIgnoredDir, fetchCompare, searchBranches, clearMissingWorktreeBinding, fetchStyle, saveStyle, fetchSync, runGitOp, fetchDiscardPlan, fetchDiscardFolderPlan }: WorkbenchProps) {
   const worktreePath = useSessions((state: { byId?: Record<string, { cwd?: string } | undefined> }) =>
     state?.byId?.[sessionId]?.cwd) as string | undefined
 
@@ -1210,6 +1214,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
           opResult={opResult}
           runOp={runOp}
           fetchDiscardPlan={fetchDiscardPlan}
+          fetchDiscardFolderPlan={fetchDiscardFolderPlan}
           onOpError={reportOpError}
           pendingTicks={pendingTicks}
           onTick={queueTicks}
@@ -1217,6 +1222,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
           fetchFileSides={fetchFileSides}
           writeChecked={writeChecked}
           fetchBlame={fetchBlame}
+          fetchRevisionBlame={fetchRevisionBlame}
           fetchFileImage={fetchFileImage}
           fetchRevImage={fetchRevImage}
           fetchIgnoredDir={fetchIgnoredDir}
@@ -1364,6 +1370,7 @@ interface DrawerProps {
   opResult: { op: GitOpName; result: GitOpResult } | null
   runOp: (op: GitOpName, payload?: GitOpPayload) => Promise<GitOpResult>
   fetchDiscardPlan: (worktreePath: string | undefined, path: string, signal: AbortSignal) => Promise<DiscardAnswer>
+  fetchDiscardFolderPlan: WorkbenchProps['fetchDiscardFolderPlan']
   /** Say why an operation the drawer started did nothing. */
   onOpError: (op: GitOpName, error: string) => void
   /** Ticks awaiting their git call, keyed by path — overlaid over the file
@@ -1378,6 +1385,7 @@ interface DrawerProps {
   /** Save the side pane's editor buffer; the drawer binds the source. */
   writeChecked: (worktreePath: string | undefined, path: string, text: string, expectedSha: string, signal: AbortSignal) => Promise<WriteResult | null>
   fetchBlame: (worktreePath: string | undefined, path: string, signal: AbortSignal) => Promise<BlameAnswer | null>
+  fetchRevisionBlame: FetchRevisionBlame
   fetchFileImage: (worktreePath: string | undefined, path: string, signal: AbortSignal) => Promise<FileImage | null>
   fetchRevImage: (worktreePath: string | undefined, rev: string, path: string, signal: AbortSignal) => Promise<FileImage | null>
   /** Identifies the view the per-file diff cache belongs to (working tree, or one commit). */
@@ -1391,7 +1399,7 @@ interface DrawerProps {
   onCollapsedChange: (next: Set<string>) => void
 }
 
-function Drawer({ docked, referencePreview, annotations, active: visible, bindNativeClose, sessionId, inputActions, referenceBridge, stats, shown, tab, onSwitchTab, commits, commitHash, onSelectCommit, hasMoreCommits, loadingMore, onLoadMoreCommits, historyRef, onHistoryRef, historyQuery, onHistoryQuery, historyError, treeError, compareError, sourceError, searchBranches, fetchAuthors, fetchRepoTree, fetchIgnoredDir, branches, worktreeBranches, branchesTruncated, remoteBranches, remoteBranchesTruncated, mainWorktreePath, baseRef, headRef, onBaseRef, onHeadRef, comparable, t, binding, worktrees, sessionPath, statsPath, subscribeToChanges, onOpenSource, onSwitchSource, segments, selected, onSelect, maximized, onToggleMaximized, theme, mode, family, onMode, onFamily, style, background, onStyle, width, onWidth, panes, onPane, onCommitsTall, historyLayout, onHistoryLayout, onClose, onRefresh, wrap, onToggleWrap, commitDraft, onCommitDraft, commitAmend, onCommitAmend, sync, treeLoading, historyLoading, busy, opResult, runOp, fetchDiscardPlan, onOpError, pendingTicks, onTick, fetchFileDiff, fetchReferenceDiff, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, fetchRevImage, viewKey, gen, collapsed, onCollapsedChange, filesPlaces, onFilesPlace, filesTrees, onFilesTree }: DrawerProps): ReactNode {
+function Drawer({ docked, referencePreview, annotations, active: visible, bindNativeClose, sessionId, inputActions, referenceBridge, stats, shown, tab, onSwitchTab, commits, commitHash, onSelectCommit, hasMoreCommits, loadingMore, onLoadMoreCommits, historyRef, onHistoryRef, historyQuery, onHistoryQuery, historyError, treeError, compareError, sourceError, searchBranches, fetchAuthors, fetchRepoTree, fetchIgnoredDir, branches, worktreeBranches, branchesTruncated, remoteBranches, remoteBranchesTruncated, mainWorktreePath, baseRef, headRef, onBaseRef, onHeadRef, comparable, t, binding, worktrees, sessionPath, statsPath, subscribeToChanges, onOpenSource, onSwitchSource, segments, selected, onSelect, maximized, onToggleMaximized, theme, mode, family, onMode, onFamily, style, background, onStyle, width, onWidth, panes, onPane, onCommitsTall, historyLayout, onHistoryLayout, onClose, onRefresh, wrap, onToggleWrap, commitDraft, onCommitDraft, commitAmend, onCommitAmend, sync, treeLoading, historyLoading, busy, opResult, runOp, fetchDiscardPlan, fetchDiscardFolderPlan, onOpError, pendingTicks, onTick, fetchFileDiff, fetchReferenceDiff, fetchFileSides, writeChecked, fetchBlame, fetchRevisionBlame, fetchFileImage, fetchRevImage, viewKey, gen, collapsed, onCollapsedChange, filesPlaces, onFilesPlace, filesTrees, onFilesTree }: DrawerProps): ReactNode {
   // Empty stand-in while a commit's change set loads, so every hook below keeps a
   // stable shape and the panes simply render nothing.
   const body = shown ?? EMPTY_STATS
@@ -1432,6 +1440,15 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   const [dirtyFile, setDirtyFile] = useState<{ file: GitFile; source: string | undefined } | null>(null)
   const active = (tab === 'changes' ? dirtyFile?.file.path : undefined) ?? preferredFile(body.files, activeFilterPaths, selected)
   const activeFile = (tab === 'changes' ? dirtyFile?.file : undefined) ?? body.files.find(file => file.path === active) ?? null
+  const [compareBlameOn, setCompareBlameOn] = useState(false)
+  const frozenRange = tab === 'compare' ? body.referenceRange : undefined
+  const compareBlameSource = useMemo<CompareBlameSource | undefined>(() => {
+    if (!frozenRange || !activeFile || activeFile.binary) return undefined
+    return {
+      ...frozenRange, worktreePath: statsPath, path: activeFile.path,
+      oldPath: activeFile.previousPath ?? activeFile.path, fetch: fetchRevisionBlame,
+    }
+  }, [frozenRange?.base, frozenRange?.head, statsPath, activeFile?.path, activeFile?.previousPath, activeFile?.binary, fetchRevisionBlame])
   const layoutRef = useRef<HTMLDivElement>(null)
   const commitLayout = useHistoryLayout(layoutRef, docked, historyLayout)
   const splitHistory = docked && tab === 'history' && commitLayout === 'columns'
@@ -1458,6 +1475,12 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   /** The file whose roll-back is being asked about; `plan` is null while the
    *  host is still being asked what it would do. */
   const [discardPending, setDiscardPending] = useState<{ file: GitFile; plan: DiscardPreview | null } | null>(null)
+  const [folderDiscard, setFolderDiscard] = useState<{ source: string | undefined; folder: string; plan: FolderDiscardPlan } | null>(null)
+  const folderPreviewRequest = useRef<AbortController | null>(null)
+  useEffect(() => {
+    setFolderDiscard(null)
+    return () => folderPreviewRequest.current?.abort()
+  }, [statsPath, tab, visible])
   const [fetched, setFetched] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(false)
   const [diffFailure, setDiffFailure] = useState<{ key: string; gen: number } | null>(null)
@@ -1606,6 +1629,36 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
     void runOp('discardFile', { path: pending.file.path, expectedEffect: pending.plan.effect })
   }
 
+  const askFolderDiscard = async (folder: string): Promise<void> => {
+    folderPreviewRequest.current?.abort()
+    const request = new AbortController()
+    folderPreviewRequest.current = request
+    try {
+      const answer = await fetchDiscardFolderPlan(statsPath, folder, request.signal)
+      if (request.signal.aborted) return
+      if (answer === 'host-outdated') onOpError('discardFolder', t('discardFolderRestart'))
+      else if ('error' in answer) onOpError('discardFolder', answer.error)
+      else if (answer.files.length === 0) onRefresh()
+      else setFolderDiscard({ source: statsPath, folder, plan: answer })
+    } catch (error) {
+      if (!request.signal.aborted) onOpError('discardFolder', error instanceof Error ? error.message : String(error))
+    } finally {
+      if (folderPreviewRequest.current === request) folderPreviewRequest.current = null
+    }
+  }
+
+  const confirmFolderDiscard = (): void => {
+    if (folderDiscard === null || folderDiscard.source !== statsPath || busy !== null) return
+    setFolderDiscard(null)
+    const dirtyPath = dirtyFile?.source === statsPath ? dirtyFile?.file.path : undefined
+    if (dirtyPath !== undefined && folderDiscard.plan.files.some(file => file.path === dirtyPath || file.previousPath === dirtyPath)) {
+      onOpError('discardFolder', t('discardFolderDirty'))
+      return
+    }
+    void runOp('discardFolder', { folder: folderDiscard.folder, token: folderDiscard.plan.token })
+      .catch(error => onOpError('discardFolder', error instanceof Error ? error.message : String(error)))
+  }
+
   /** The BLOCK roll-back being asked about, snapshotted at click time; null
    *  while none is open. The confirmation states this ask, and the confirmed
    *  call carries it verbatim — so if the file moves underneath the dialog,
@@ -1638,7 +1691,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   }
 
   const drawerRef = useRef<HTMLDivElement>(null)
-  const workingDetail = visible && tab === 'changes' && (!docked || dockPage === 'code')
+  const workingDetail = visible && tab === 'changes' && activeFile !== null
   useEffect(() => {
     if (!workingDetail || detailPath === undefined) return
     const prefix = 'worktree\x1f'
@@ -2020,6 +2073,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
               // it asks the host what the act WOULD be, and that answer is what
               // the dialog states. See `askDiscard`.
               onDiscard={tab === 'changes' ? askDiscard : undefined}
+              onDiscardFolder={tab === 'changes' ? folder => { void askFolderDiscard(folder) } : undefined}
               footer={!docked && tab === 'changes'
                 ? (
                   <CommitBox
@@ -2095,7 +2149,9 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
               ) : loading && segment.length === 0 ? (
                 <div className={css.empty}>{t('loadingDiff')}</div>
               ) : segment.length > 0 ? (
-                <DiffView segment={segment} path={active ?? ''} palette={theme} t={t} wrap={wrap} fileHeader={fileHeader} />
+                <DiffView segment={segment} path={active ?? ''} palette={theme} t={t} wrap={wrap} fileHeader={fileHeader}
+                  blameSource={visible && !referencePreview && compareBlameOn ? compareBlameSource : undefined}
+                  onToggleBlame={compareBlameSource ? () => setCompareBlameOn(on => !on) : undefined} />
               ) : (
                 <div className={css.empty}>{t('noTextDiff')}</div>
               )}
@@ -2115,6 +2171,15 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
             body={discardBodyText(t, discardPending.file, discardPending.plan)}
             onCancel={() => setDiscardPending(null)}
             onConfirm={confirmDiscard}
+          />
+        ) : null}
+        {visible && tab === 'changes' && folderDiscard !== null && folderDiscard.source === statsPath ? (
+          <DiscardConfirm
+            t={t}
+            body={<FolderDiscardContents t={t} folder={folderDiscard.folder} plan={folderDiscard.plan} />}
+            disabled={busy !== null}
+            onCancel={() => setFolderDiscard(null)}
+            onConfirm={confirmFolderDiscard}
           />
         ) : null}
         {blockDiscard !== null ? (

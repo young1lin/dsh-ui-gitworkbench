@@ -19,6 +19,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { isNoMergeBaseError } from '../src/git-ops.ts'
+import { BLAME_BATCH_LINES, parseLocatedBlame, revisionBlameArgs } from '../src/blame.ts'
+import { freezeComparison } from '../src/file-reference.ts'
+import { compareBlameRanges } from '../src/client/compare-blame.ts'
+import { parseRows } from '../src/client/diff-model.ts'
 import { ISOLATED_GIT_ENV } from './git-env.ts'
 
 let repo = ''
@@ -47,6 +51,57 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(repo, { recursive: true, force: true })
+})
+
+describe('comparison blame', () => {
+  it('attributes each side against the frozen commits, even after a branch moves', async () => {
+    const path = '-example.txt'
+    const prefix = Array.from({ length: 600 }, (_, i) => `unchanged ${i}\n`).join('')
+    await writeFile(join(repo, path), prefix + '-- old value\nkeep this line\n')
+    git('add', '--', path)
+    git('-c', 'user.name=Base Author', 'commit', '-qm', 'base change')
+    git('checkout', '-qb', 'topic')
+    await writeFile(join(repo, path), prefix + '++ new value\nkeep this line\n')
+    git('add', '--', path)
+    git('-c', 'user.name=Topic Author', 'commit', '-qm', 'topic change')
+    const { base, head } = await freezeComparison(async argv => runGit([...argv]), 'main', 'topic')
+    git('checkout', '-q', 'main')
+    await writeFile(join(repo, path), prefix + 'base tip value\nkeep this line\n')
+    git('add', '--', path)
+    git('-c', 'user.name=Base Tip Author', 'commit', '-qm', 'base tip advanced')
+    git('checkout', '-q', 'topic')
+    await writeFile(join(repo, path), prefix + 'latest topic value\nkeep this line\n')
+    git('add', '--', path)
+    git('-c', 'user.name=Later Author', 'commit', '-qm', 'topic advanced')
+    const rows = parseRows(git('diff', '-U1', base, head, '--', path))
+    const blame = (side: 'base' | 'head', revision: string) => {
+      const [ranges] = compareBlameRanges(rows, side)
+      return parseLocatedBlame(git(...revisionBlameArgs({ revision, path, ranges: ranges! })!))
+    }
+    expect(blame('base', base).map(({ line, author, hash }) => [line, author, hash])).toEqual([[601, 'Base Author', base]])
+    expect(blame('head', head).map(({ line, author, hash }) => [line, author, hash])).toEqual([
+      [600, 'Base Author', base],
+      [601, 'Topic Author', head],
+      [602, 'Base Author', base],
+    ])
+  })
+})
+
+describe('comparison blame ranges', () => {
+  const revision = 'a'.repeat(40)
+  it('does not ask for gaps between hunks or above the first displayed line', () => {
+    const rows = parseRows('@@ -1000,0 +1000 @@\n+one\n@@ -10000,0 +10001 @@\n+two\n')
+    expect(compareBlameRanges(rows, 'head')).toEqual([[[1000, 1000], [10001, 10001]]])
+    expect(compareBlameRanges(rows, 'base')).toEqual([])
+  })
+  it('splits large windows and rejects oversized, overlapping or unfrozen requests', () => {
+    const changes = '+example\n'.repeat(BLAME_BATCH_LINES + 1)
+    expect(compareBlameRanges(parseRows(`@@ -0,0 +1,${BLAME_BATCH_LINES + 1} @@\n${changes}`), 'head'))
+      .toEqual([[[1, BLAME_BATCH_LINES]], [[BLAME_BATCH_LINES + 1, BLAME_BATCH_LINES + 1]]])
+    expect(revisionBlameArgs({ revision, path: 'example.txt', ranges: [[1, BLAME_BATCH_LINES + 1]] })).toBeNull()
+    expect(revisionBlameArgs({ revision, path: 'example.txt', ranges: [[1, 2], [2, 3]] })).toBeNull()
+    expect(revisionBlameArgs({ revision: 'HEAD', path: 'example.txt', ranges: [[1, 1]] })).toBeNull()
+  })
 })
 
 describe('unrelated histories (the compareRefs fallback)', () => {

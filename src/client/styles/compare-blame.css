@@ -1,0 +1,29 @@
+.compareBlameStatus, .compareBlameDetails {
+  flex: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px;
+  min-width: 0; padding: 4px 10px; border-bottom: 1px solid var(--gs-border-soft);
+  color: var(--gs-fg-dim); font-size: var(--gs-t-meta);
+}
+.compareBlameDetails { background: var(--gs-surface-2); }
+.compareBlameDetails > strong { color: var(--gs-fg); overflow-wrap: anywhere; }
+.compareBlameDetails > time, .compareBlameLocation { font-variant-numeric: tabular-nums; }
+.compareBlameSummary {
+  flex-basis: 100%; min-width: 0; max-height: 2.8em; line-height: 1.4;
+  overflow: hidden; overflow-wrap: anywhere; color: var(--gs-fg);
+}
+.compareBlameCell {
+  display: flex; flex: none; align-items: flex-start;
+  width: clamp(128px, 23cqw, 176px); box-sizing: border-box;
+  border-right: 1px solid var(--gs-border-soft);
+  user-select: none;
+}
+.compareBlameCell > button {
+  display: flex; justify-content: space-between; gap: 6px; width: 100%; min-width: 0;
+  padding: 0 7px; border: 0; background: none;
+  color: var(--gs-fg-dim); font: inherit; font-size: var(--gs-t-meta); text-align: left; cursor: pointer;
+}
+.compareBlameCell > button:hover, .compareBlameCell > button[aria-pressed='true'] {
+  background: var(--gs-accent-bg); color: var(--gs-accent);
+}
+.compareBlameCell > button:focus-visible { outline: 1px solid var(--gs-accent); outline-offset: -1px; }
+.compareBlameCell > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compareBlameCell > button > time { flex: none; font-variant-numeric: tabular-nums; }

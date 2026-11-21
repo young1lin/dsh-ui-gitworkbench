@@ -38,7 +38,7 @@ file.path 为仓库相对路径。会话 cwd 可以处于仓库子目录，抽�
 - 工作树删除：优先记录 HEAD 的旧文件对象；HEAD 不含该文件时冻结 index 对象。两者均没有内容时只标识删除路径，不假装存在当前文件。
 - Compare：生成结果时先冻结两端 commit，解析真实 merge base；无共同祖先时取 base tip。referenceRange 随结果返回，作为引用、按需 diff、图片来源及 per-view 缓存身份。删除文件从实际 base 读，其他文件从 head 读。
 
-所有引用序列化为 `git-workbench` fenced JSON，包含 repository、path、absolutePath、ReferenceView 与可用的 Git 对象身份，省略不存在字段。代码另含 displayedSnapshot 和原始 code，JSON 转义保留 CRLF 和代码内反引号。`workbenchReferenceRule` 与 `conversation.user.text.node` 显示业务标签，`ReferenceNavigation` 按会话保留最多 32 个待处理预览；挂载的原编辑器通过 `useReferenceReveal` 注册可释放的定位回调，优先消费同会话、同 worktree / 路径 / 版本 / 暂存层和内容身份的点击请求。`reference-reveal` 只读取引用范围核对实际文本，差异块核对两侧；`cm-reference-reveal` 只修改保留编辑器的选区和滚动，旧侧使用可见删除编辑器，离屏时通过 CodeMirror measure 队列定位，保留草稿、未保存编辑和撤销历史。无法准确回跳时 ReferencePreview 使用独立 Provider 和只读快照，不替换底层编辑器；文件按冻结来源加载，无法解析时明确显示不可用。旧绝对 mention 没有版本信息，只按所属工作树打开。复制路径仍只复制磁盘位置。宿主返回 JSON-safe 数据。
+所有引用序列化为 `git-workbench` fenced JSON，包含 repository、path、absolutePath、ReferenceView 与可用的 Git 对象身份，省略不存在字段。代码另含 displayedSnapshot 和原始 code，JSON 转义保留 CRLF 和代码内反引号。`workbenchReferenceRule` 与 `conversation.user.text.node` 显示业务标签，`ReferenceNavigation` 按会话保留最多 32 个待处理预览；挂载的原编辑器通过 `useReferenceReveal` 注册可释放的定位回调，优先消费同会话、同 worktree / 路径 / 版本 / 暂存层和内容身份的草稿引用点击。已发送消息的引用直接打开预览，保留底层文件与选区。`reference-reveal` 只读取引用范围核对实际文本，差异块核对两侧；`cm-reference-reveal` 只修改保留编辑器的选区和滚动，旧侧使用可见删除编辑器，离屏时通过 CodeMirror measure 队列定位，保留草稿、未保存编辑和撤销历史。无法准确回跳时 ReferencePreview 使用独立 Provider 和只读快照，不替换底层编辑器；文件按冻结来源加载，无法解析时明确显示不可用。旧绝对 mention 没有版本信息，只按所属工作树打开。复制路径仍只复制磁盘位置。宿主返回 JSON-safe 数据。
 
 ## 兼容性与验证
 
@@ -55,7 +55,7 @@ file.path 为仓库相对路径。会话 cwd 可以处于仓库子目录，抽�
 
 WorkbenchCloseGuards 按 session+tab 保存已挂载 Drawer 的关闭检查，解绑时删除；registerCloseHandler 的同步失败保留原生标签，脏关闭先显示同 session 的目标，再由原有 Leave/Stay 确认准入一次关闭。原生 X、菜单和面板内关闭使用相同门禁。
 
-CodeEditor 在捕获时先用 cm-code-selection 核对浏览器选区实际所属的新 / 旧编辑器，通过 CodeMirror posAtDOM 读取对应文档；选区已离开代码区时才使用保留的 CodeMirror 选区。删除子编辑器附自己的旧行偏移及挂载时的来源 stamp，跨新旧编辑器的选区拒绝引用。静态 diff 的 useCodeSelection 同样优先当前 DOM 范围，再使用保留坐标；code-selection-dom 将高亮 token 与 CR 可视标记映射回源偏移，整行端点落在行容器时仅在可见代码单元中解析边界。显式点击 AddExcerptButton 时，code-excerpt 截取所看文本并编码 repoRoot、path、previousPath、deleted、冻结 view 与 displayedSnapshot。统一 diff 的混合选区用 diffLines 保留每行新旧坐标；差异块包含两侧范围与增删文本。工作树层附 layer、diffSha，缓冲附 base blob 与 unsaved。片段不解析为 live @file，也不重新读取磁盘。插入使用同一输入 span CAS，保留原草稿与 chips，不发送；成功后右栏保持打开。
+CodeEditor 在捕获时先用 cm-code-selection 核对浏览器选区实际所属的新 / 旧编辑器，通过 CodeMirror posAtDOM 读取对应文档；选区已离开代码区时才使用保留的 CodeMirror 选区。删除子编辑器附自己的旧行偏移及挂载时的来源 stamp，跨新旧编辑器的选区端点拒绝混用。端点都在新版且范围跨过删除块时，按合并视图顺序保留旧行与新行，分别记录行号和范围。静态 diff 的 useCodeSelection 同样优先当前 DOM 范围，再使用保留坐标；code-selection-dom 将高亮 token 与 CR 可视标记映射回源偏移，整行端点落在行容器时仅在可见代码单元中解析边界。显式点击 AddExcerptButton 时，code-excerpt 截取所看文本并编码 repoRoot、path、previousPath、deleted、冻结 view 与 displayedSnapshot。统一 diff 的混合选区用 diffLines 保留每行新旧坐标；差异块包含两侧范围与增删文本。工作树层附 layer、diffSha，缓冲附 base blob 与 unsaved。片段不解析为 live @file，也不重新读取磁盘。插入使用同一输入 span CAS，保留原草稿与 chips，不发送；成功后右栏保持打开。
 
 代码选区右键及 Shift+F10 由 useExcerptMenu 接入同一菜单。打开时序列化 excerptText，冻结 provider 的 repoRoot、view 与代码；点击时仍校验活动 Session，使用最新 captureInsertion 并折叠到末端，不复用打开菜单时的草稿坐标。菜单也可复制原始代码，不发 RPC。
 
@@ -85,7 +85,7 @@ index.ts 对公开 contextMenus 服务做可选注入，native-file-menu.ts 注�
 
 FileActionsProvider 在选区菜单和 AddExcerptButton 中加入写批注。captureAnnotation 先克隆选区实际代码与来源，仅缩写提交需要 fileReference RPC 补全 SHA。注释不会重读磁盘。AnnotationStore 按会话保留待加入批注和一条正在编写的批注，独立于 keyed Provider，切换 worktree/版本不丢失。已有未保存批注时要求先保存或取消；不会用新选区覆盖它。上限为 32 个非空会话、每会话 64 条已保存批注、全局 8 MiB 估算文本；容量不足明确提示，不能静默逐出未加入草稿的内容。referenceBytes 弱缓存只计量一次选区正文，输入批注时只更新有界批注条目的大小；size() 返回可验证的会话数、条目数和字节估算。刷新或卸载释放全部暂存状态，DSH 草稿独立保存。
 
-AnnotationsPanel 是按需出现、可折叠的底部面板。用户保存批注后可编辑、删除或回看来源；批注注明旧版/新版、冻结 SHA、删除文件和未保存缓冲。insertAnnotations 通过 captureInsertion 折叠到草稿选区末端，向 git-workbench-annotations 来源插入一个引用，单个 CAS 和撤销步骤承载整组。插入失败不清空批注，成功仅移除那次实际插入的同一条目对象，期间编辑或新加的批注保留。没有 setDraft、submit 或额外插入正文的调用。
+AnnotationsPanel 是按需出现、可折叠的底部面板。非空批注可直接加入对话草稿，也可先保存在面板中。已保存批注可编辑、删除或回看来源；批注注明旧版/新版、冻结 SHA、删除文件和未保存缓冲。跨删除行的引用分别显示两侧行号。insertAnnotations 通过 captureInsertion 折叠到草稿选区末端，向 git-workbench-annotations 来源插入一个引用，单个 CAS 和撤销步骤承载整组。插入失败不清空批注，成功仅移除该次插入时捕获的条目与正在编写的批注，期间更改或新加的批注保留。没有 setDraft、submit 或额外插入正文的调用。
 
 annotation-source.ts 注册 fenced JSON codec 和 userText 规则；annotations.ts 校验每条 reference、批注文案及代码快照。草稿组点击通过 ReferenceNavigation options.batch 打开完整批注列表，再点每条来源读取它自己的快照；消息节点 AnnotationBatchNode 显示每条批注和独立来源按钮。外层批注组不退化为原生 @file，也不把多条笔记逐次插入而产生部分成功。文本和标题均在 locales.ts 中同时登记 en/zh。
 

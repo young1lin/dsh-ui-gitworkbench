@@ -18,7 +18,7 @@
 export type ColorMode = 'system' | 'light' | 'dark'
 
 /** Theme family. Each supplies a light and a dark palette. */
-export type ThemeFamily = 'github' | 'idea' | 'vscode' | 'one' | 'solarized' | 'nord' | 'cyberpunk'
+export type ThemeFamily = 'dsh' | 'github' | 'idea' | 'vscode' | 'one' | 'solarized' | 'nord' | 'cyberpunk'
 
 export const COLOR_MODES: readonly ColorMode[] = ['system', 'light', 'dark']
 
@@ -32,6 +32,7 @@ export interface ThemeFamilyOption {
 
 /** Families in menu order, each with the colours that preview it. */
 export const THEME_FAMILIES: readonly ThemeFamilyOption[] = [
+  { id: 'dsh', label: 'DeepSeek Harness', swatch: ['#151517', '#7aaaff', '#41c977'] },
   { id: 'github', label: 'GitHub', swatch: ['#0d1117', '#58a6ff', '#3fb950'] },
   { id: 'idea', label: 'IntelliJ IDEA', swatch: ['#1e1f22', '#3574f0', '#5fad65'] },
   { id: 'vscode', label: 'VS Code', swatch: ['#1e1e1e', '#0098ff', '#89d185'] },

@@ -3,6 +3,7 @@ import { act, create } from 'react-test-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import { WorkbenchCloseGuards } from '../src/client/workbench-dock.ts'
 import { ReferenceNavigation } from '../src/client/reference-navigation.ts'
+import { serializeWorkbenchReference, type WorkbenchReference } from '../src/client/workbench-reference.ts'
 import { en, zh } from '../src/client/locales.ts'
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 
@@ -90,13 +91,27 @@ describe('native DSH workbench tab', () => {
     const node = app.slots.find(slot => slot.registration.name === 'conversation.user.text.node')!
     const body = app.slots.find(slot => slot.registration.name === 'sidebar.right.pane.tab')!
     const references = body.registration.inject().references as ReferenceNavigation
-    const reference = { version: 1, repository: 'C:/repo/worktrees/fix', path: 'a.ts', absolutePath: 'C:/repo/worktrees/fix/a.ts',
+    const reference: WorkbenchReference = { version: 1, repository: 'C:/repo/worktrees/fix', path: 'a.ts', absolutePath: 'C:/repo/worktrees/fix/a.ts',
       view: { kind: 'commit', commit: 'a'.repeat(40) }, deleted: true, code: 'frozen code', displayedSnapshot: { kind: 'selection', side: 'old', startLine: 12, endLine: 12 } }
+    const reveal = vi.fn(() => true)
+    const unbindReveal = references.bindReveal('session-a', reveal)
     expect(await node.registration.inject().openReference('session-a', { reference })).toBe(true)
     expect(references.get('session-a')).toBe(reference)
+    expect(app.sidebar.openTab).toHaveBeenCalledOnce()
+    expect(reveal).not.toHaveBeenCalled()
+    const lateReveal = vi.fn(() => true)
+    const unbindLate = references.bindReveal('session-a', lateReveal)
+    expect(lateReveal).not.toHaveBeenCalled()
     app.foreground('session-b')
     expect(await node.registration.inject().openReference('session-a', { reference: { ...reference, code: 'late' } })).toBe(false)
     expect(references.get('session-a')).toBe(reference)
+    app.foreground('session-a')
+    const source = app.ctx.inputTriggers!.registerSource.mock.calls.map(call => call[0]).find(source => source.name === 'git-workbench')!
+    expect(source.openReference({ sessionId: 'session-a' }, { ref: serializeWorkbenchReference(reference) })).toBe(true)
+    expect(reveal).toHaveBeenCalledWith(reference)
+    expect(references.get('session-a')).toBeNull()
+    unbindReveal()
+    unbindLate()
     app.dispose()
     expect(references.size()).toBe(0)
   })

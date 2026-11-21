@@ -30,22 +30,43 @@ export interface BlameLine {
   readonly uncommitted: boolean
 }
 
+export interface LocatedBlameLine extends BlameLine {
+  readonly line: number
+}
+
+export type BlameRange = readonly [first: number, last: number]
+
+export interface RevisionBlameRequest {
+  readonly path: string
+  readonly revision: string
+  readonly ranges: readonly BlameRange[]
+}
+
+export const BLAME_BATCH_LINES = 256
+const FULL_HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
 /** A header line: sha, line in the original, line in the final file, [count]. */
-const ENTRY = /^([0-9a-f]{40}) (\d+) (\d+)(?: (\d+))?$/
+const ENTRY = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (\d+) (\d+)(?: (\d+))?$/
 
-const ZERO_SHA = '0'.repeat(40)
+/** Validate the wire request before building Git's revision and range arguments. */
+export function revisionBlameArgs(request: RevisionBlameRequest): string[] | null {
+  if (typeof request.revision !== 'string' || !FULL_HASH.test(request.revision)
+    || !Array.isArray(request.ranges) || request.ranges.length < 1 || request.ranges.length > BLAME_BATCH_LINES) return null
+  const args = ['--literal-pathspecs', 'blame', '--line-porcelain']
+  let count = 0
+  let previous = 0
+  for (const range of request.ranges) {
+    if (!Array.isArray(range) || range.length !== 2) return null
+    const [first, last] = range
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first <= previous || last < first) return null
+    count += last - first + 1
+    if (count > BLAME_BATCH_LINES) return null
+    args.push('-L', `${first},${last}`)
+    previous = last
+  }
+  return [...args, `${request.revision}^{commit}`, '--', request.path]
+}
 
-/**
- * Parse blame porcelain into per-line records, indexed by final line number.
- *
- * @param text - stdout of `git blame --line-porcelain -- <path>`.
- * @returns one entry per line of the file, in file order. Gaps cannot happen
- *          in well-formed output, but a truncated stream yields a shorter
- *          array rather than a hole — the caller renders what it has.
- */
-export function parseBlame(text: string): BlameLine[] {
-  if (text.length === 0) return []
-  const byLine = new Map<number, BlameLine>()
+function readBlame(text: string, emit: (line: number, entry: BlameLine) => void): void {
   let line = 0
   let hash = ''
   let author = ''
@@ -74,17 +95,30 @@ export function parseBlame(text: string): BlameLine[] {
     // The content line, which closes the entry. Its text is the file's own and
     // the drawer already has it, so only the provenance is kept.
     if (raw.startsWith('\t') && line > 0) {
-      byLine.set(line, {
+      emit(line, {
         hash,
         author,
         time,
         summary,
-        uncommitted: hash === ZERO_SHA,
+        uncommitted: /^0+$/.test(hash),
       })
       line = 0
     }
   }
 
+}
+
+/** Read the reported line numbers directly, including ranges deep in a file. */
+export function parseLocatedBlame(text: string): LocatedBlameLine[] {
+  const out: LocatedBlameLine[] = []
+  readBlame(text, (line, entry) => out.push({ line, ...entry }))
+  return out
+}
+
+/** The working-tree gutter addresses blame by its zero-based array index. */
+export function parseBlame(text: string): BlameLine[] {
+  const byLine = new Map<number, BlameLine>()
+  readBlame(text, (line, entry) => byLine.set(line, entry))
   // A loop, not Math.max(...keys): the spread walks the whole key set onto
   // the call stack, and V8 caps spread arguments around a hundred-something
   // thousand — blame porcelain for a large file blew it (RangeError) before

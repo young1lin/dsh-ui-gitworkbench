@@ -50,6 +50,7 @@ import {
   DISARMED, applySaveOk, applySides, armRefusal, isDirty, markConflict, openSides,
   type EditState, type WriteResult,
 } from './side-edit.ts'
+import { lineEndingOf, withLineEnding } from './line-endings.ts'
 import type { BlameAnswer, BlameLine, FileImage, FileSides, FilesTree, RepoTreeAnswer, SideLayer, Translate } from './GitWorkbenchPanel.tsx'
 
 /** Most search hits rendered at once — a one-letter query must not paint a
@@ -226,7 +227,7 @@ export function FileBrowser({
         // An empty target sha means git has no blob for it: the path is not a
         // file on disk, so this view never showed it.
         if (answer.targetSha.length > 0 && open !== null) shownRef.current.add(open)
-        setEdit(prev => fresh ? openSides(answer) : applySides(prev, answer))
+        setEdit(prev => fresh || !prev.armed ? openSides(answer) : applySides(prev, answer))
       })
       .catch(() => { if (alive) { setSides(null); setEdit(DISARMED) } })
       .finally(() => { if (alive) setLoading(false) })
@@ -355,7 +356,8 @@ export function FileBrowser({
     setEdit(DISARMED)
   }, [all, place, dirty, onPlace])
 
-  const refusal = sides === null ? null : armRefusal(sides)
+  const ending = useMemo(() => sides === null ? null : lineEndingOf(sides.targetText), [sides])
+  const refusal = sides === null ? null : armRefusal(sides, ending)
   const readOnly = refusal !== null
   /** The commit behind the picked line, or null when nothing is picked and
    *  when the blame does not reach that far. */
@@ -487,7 +489,7 @@ export function FileBrowser({
     const session = idRef.current
     setSaving(true)
     try {
-      const result = await writeChecked(statsPath, open ?? '', savedText, edit.baseSha, new AbortController().signal)
+      const result = await writeChecked(statsPath, open ?? '', withLineEnding(savedText, edit.lineEnding), edit.baseSha, new AbortController().signal)
       const stillHere = idRef.current === session
       if (result === null) {
         if (stillHere) setSaveFailed(t('saveUnavailable'))
@@ -756,8 +758,12 @@ export function FileBrowser({
                 </span>
               </div>
             ) : null}
-            {refusal !== null ? (
-              <div className={css.sideNotice}>{t(refusal === 'encoding' ? 'fileReadOnlyEncoding' : 'fileReadOnlyCrlf')}</div>
+            {sides && !sides.binary && !sides.tooLarge && (ending || refusal) ? (
+              <div className={`${css.sideNotice} ${css.sideReadOnly}`}
+                title={refusal === 'encoding' ? t('fileReadOnlyEncoding') : refusal === 'mixed' ? t('mixedEndingNotice') : refusal === 'cr' ? t('crEndingNotice') : undefined}>
+                <span>{[ending === 'mixed' ? t('lineEndingMixed') : ending, refusal && t('readOnlyShort')].filter(Boolean).join(' · ')}</span>
+                {refusal ? <span className={css.sideReadOnlyHint}>{t('readOnlyDetails')}</span> : null}
+              </div>
             ) : null}
             {saveFailed !== null ? <div className={css.sideNotice}>{saveFailed}</div> : null}
             {blameOn && dirty ? <div className={css.sideNotice}>{t('blameWhileEditing')}</div> : null}
@@ -832,6 +838,7 @@ export function FileBrowser({
                     onSelectionChange={docked ? setEditorSelection : undefined}
                     reference={{ file: { path: open }, source: { blob: edit.baseSha, unsaved: dirty } }}
                     value={edit.buffer}
+                    lineEnding={edit.armed ? edit.lineEnding : ending === 'CRLF' || ending === 'CR' ? ending : undefined}
                     original={edit.baseText}
                     onChange={next => { setEdit(prev => ({ ...prev, buffer: next })) }}
                     paint={paint}

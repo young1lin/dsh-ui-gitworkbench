@@ -128,18 +128,21 @@ function unstage(path: string): DiscardStep {
  *             supplied by the client.
  * @param path - repo-relative path, as git printed it.
  * @param previousPath - for a rename, the path HEAD still knows the file by.
+ * @param literal - the caller uses Git's global literal-pathspec mode.
  * @returns the ordered plan, or null when the file has nothing to discard.
  * @throws if a path is not safe to pass on.
  */
-export function planFor(xy: string, path: string, previousPath?: string): DiscardPlan | null {
-  if (!isSafePathArg(path)) throw new Error(`unsafe path argument: ${JSON.stringify(path)}`)
+export function planFor(xy: string, path: string, previousPath?: string, literal = false): DiscardPlan | null {
+  const safeArg = literal ? isSafeFsRelativePath : isSafePathArg
+  const safeDelete = literal ? isSafeFsRelativePath : isSafeRelativePath
+  if (!safeArg(path)) throw new Error(`unsafe path argument: ${JSON.stringify(path)}`)
   const index = xy[0] ?? ' '
   const worktree = xy[1] ?? ' '
 
   // Untracked and ignored: git has no copy, so the only way back is the
   // filesystem's, and there is none.
   if (xy === '??' || xy === '!!') {
-    if (!isSafeRelativePath(path)) throw new Error(`unsafe path to delete: ${JSON.stringify(path)}`)
+    if (!safeDelete(path)) throw new Error(`unsafe path to delete: ${JSON.stringify(path)}`)
     return { steps: [{ kind: 'delete', path }], effect: 'delete', irreversible: true, path }
   }
 
@@ -148,10 +151,10 @@ export function planFor(xy: string, path: string, previousPath?: string): Discar
   // would leave the tree with neither name for as long as the second step
   // takes, which a reader watching a file tree would see.
   if (index === 'R' || index === 'C') {
-    if (previousPath === undefined || !isSafePathArg(previousPath)) {
+    if (previousPath === undefined || !safeArg(previousPath)) {
       throw new Error(`rename without a usable previous path: ${JSON.stringify(path)}`)
     }
-    if (!isSafeRelativePath(path)) throw new Error(`unsafe path to delete: ${JSON.stringify(path)}`)
+    if (!safeDelete(path)) throw new Error(`unsafe path to delete: ${JSON.stringify(path)}`)
     return {
       steps: [restoreBoth(previousPath), unstage(path), { kind: 'delete', path }],
       effect: 'unrename',
@@ -165,7 +168,7 @@ export function planFor(xy: string, path: string, previousPath?: string): Discar
   // never committed, so it leaves. Unstage first — otherwise the index would
   // still carry an entry for a path that no longer exists on disk.
   if (index === 'A') {
-    if (!isSafeRelativePath(path)) throw new Error(`unsafe path to delete: ${JSON.stringify(path)}`)
+    if (!safeDelete(path)) throw new Error(`unsafe path to delete: ${JSON.stringify(path)}`)
     return {
       steps: [unstage(path), { kind: 'delete', path }],
       effect: 'delete',

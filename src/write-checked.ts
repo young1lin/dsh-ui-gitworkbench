@@ -67,7 +67,7 @@ export interface WriteCheckedIo {
   readonly exists: (path: string) => Promise<boolean>
   /** The file's raw bytes, for the encoding check. Throws if unreadable. */
   readonly readBytes: (path: string) => Promise<Buffer>
-  /** Write whole bytes to a path — the buffer as-is, LF, no translation. */
+  /** Write the buffer as received, preserving its separators. */
   readonly writeBytes: (path: string, bytes: Uint8Array) => Promise<void>
   /** Renames a path over another; retried by {@link renameWithRetry}. */
   readonly rename: (from: string, to: string) => Promise<void>
@@ -148,13 +148,14 @@ async function writeChecked(
     }
   }
 
-  // The sha as git reads it now. Absent is '', by stat rather than by reading
+  // Hash the raw bytes so autocrlf and clean filters cannot hide disk edits.
+  // Absent is '', by stat rather than by reading
   // a spawn failure into it; a file that IS there but will not hash is a
   // failed save, never a stale one.
   if (!present) {
     current = ''
   } else {
-    const hashed = await io.git(cwd, ['hash-object', '--', path])
+    const hashed = await io.git(cwd, ['hash-object', '--no-filters', '--', path])
     if (hashed.exitCode !== 0) {
       return {
         ok: false, failure: 'unknown',
@@ -188,7 +189,7 @@ async function writeChecked(
 
   // The sha the NEXT save is checked against, read back from the file that is
   // now on disk.
-  const after = await io.git(cwd, ['hash-object', '--', path])
+  const after = await io.git(cwd, ['hash-object', '--no-filters', '--', path])
   if (after.exitCode !== 0) {
     return {
       ok: false, failure: 'unknown',

@@ -1,3 +1,5 @@
+import { editorText, lineEndingOf, type EditableLineEnding, type LineEnding } from './line-endings.ts'
+
 /**
  * The editable right column's decision core: when a fetched layer payload may
  * replace the editor buffer and when it must not, what a save's answer does to
@@ -49,12 +51,14 @@ export interface EditState {
   readonly baseSha: string
   /** The text `baseSha` names; dirty is buffer against THIS, not the disk. */
   readonly baseText: string
+  /** Physical line ending of the saved file. The editable buffer uses LF. */
+  readonly lineEnding: EditableLineEnding
   /** The file changed underneath (fresh targetSha !== baseSha) while dirty. */
   readonly conflict: boolean
 }
 
 /** Before the first arm: nothing editable, no basis, nothing conflicting. */
-export const DISARMED: EditState = { armed: false, buffer: '', baseSha: '', baseText: '', conflict: false }
+export const DISARMED: EditState = { armed: false, buffer: '', baseSha: '', baseText: '', lineEnding: 'LF', conflict: false }
 
 /**
  * Whether the buffer holds edits no save has landed yet.
@@ -68,72 +72,25 @@ export function isDirty(edit: EditState): boolean {
   return edit.armed && edit.buffer !== edit.baseText
 }
 
-/**
- * Whether the editor may hold this payload's text: it must carry no carriage
- * return.
- *
- * The HTML textarea value API normalises `\r\n` to `\n` the moment text
- * enters it, so an armed CRLF file (an `core.autocrlf=true` checkout, or
- * `eol=crlf`) would save ANY later edit with every line ending rewritten —
- * a whole-file diff the reader never asked for. The first cut declines the
- * edit rather than translate endings on the way out: the file stays viewable
- * and the block actions keep working (they act on git's diff, not on the
- * buffer); only the editor is withheld, with a notice saying why.
- */
-export type ArmRefusal = 'encoding' | 'crlf'
+export type ArmRefusal = 'encoding' | 'mixed' | 'cr'
 
-/**
- * Why the editor is withheld for this payload, or null when it may arm.
- *
- * Two reasons, and the pane says WHICH: a reader shown one sentence for two
- * different causes cannot tell whether converting line endings would help.
- *
- *   - `encoding` — the file is not UTF-8 (GBK, Shift JIS, Latin-1). The text
- *     on screen is a lossy decode of it, so saving it back would replace every
- *     non-ASCII byte in the file, including lines nobody touched. The host
- *     refuses such a save too; this is what keeps the reader from reaching it.
- *   - `crlf` — the text carries carriage returns. The textarea normalises
- *     `{CR}{LF}` to `{LF}` the moment the text lands in it, so the next save
- *     would rewrite every line ending in the file.
- *
- * Encoding is reported first: it is the more fundamental of the two, and its
- * sentence is the one that tells the reader nothing here will help.
- *
- * Either way only the EDITOR is withheld — the diff still renders and the
- * block actions still work, because those act on git's own diff rather than
- * on the buffer.
- */
-export function armRefusal(sides: EditSides): ArmRefusal | null {
+export function armRefusal(sides: EditSides, ending: LineEnding | null = lineEndingOf(sides.targetText)): ArmRefusal | null {
   if (sides.lossyEncoding === true) return 'encoding'
-  if (sides.targetText.includes('\r')) return 'crlf'
-  return null
+  if (ending === 'mixed') return 'mixed'
+  return ending === 'CR' ? 'cr' : null
 }
 
 export function editableSides(sides: EditSides): boolean {
   return armRefusal(sides) === null
 }
 
-/**
- * The text a buffer holds for a payload.
- *
- * An editor holds LF: CodeMirror splits its document on any line ending, so
- * a CRLF payload put into it comes back out with every ending changed — which
- * is why arming refuses such a payload. The Files tab shows the buffer whether
- * or not it is armed, so a refused payload is still adopted, with its endings
- * normalised up front: the editor's document then IS the buffer (nothing to
- * write back into it, no line tinted as changed, the painter's lines aligned
- * with the editor's), and because a refused payload is never armed, the
- * normalised text cannot reach a save. An editable payload carries no
- * carriage return, so on the armed path this changes nothing.
- */
-function bufferText(sides: EditSides): string {
-  return sides.targetText.includes('\r') ? sides.targetText.replace(/\r\n?/g, '\n') : sides.targetText
-}
-
-/** The adopt core: buffer and basis become the payload, conflict cleared. */
-function adopt(armed: boolean, sides: EditSides): EditState {
-  const text = bufferText(sides)
-  return { armed, buffer: text, baseSha: sides.targetSha, baseText: text, conflict: false }
+function adopt(armed: boolean, sides: EditSides, ending = lineEndingOf(sides.targetText)): EditState {
+  const canEdit = armRefusal(sides, ending) === null
+  const text = editorText(sides.targetText)
+  return {
+    armed: armed && canEdit, buffer: text, baseSha: sides.targetSha, baseText: text,
+    lineEnding: ending === 'CRLF' ? 'CRLF' : 'LF', conflict: false,
+  }
 }
 
 /**
@@ -143,7 +100,8 @@ function adopt(armed: boolean, sides: EditSides): EditState {
  * caller shows the notice instead of an editor.
  */
 export function armEdit(edit: EditState, sides: EditSides): EditState {
-  return editableSides(sides) ? adopt(true, sides) : edit
+  const ending = lineEndingOf(sides.targetText)
+  return armRefusal(sides, ending) === null ? adopt(true, sides, ending) : edit
 }
 
 /**
@@ -154,7 +112,7 @@ export function armEdit(edit: EditState, sides: EditSides): EditState {
  * where a refusal leaves the diff on screen and there is nothing to adopt.
  */
 export function openSides(sides: EditSides): EditState {
-  return adopt(editableSides(sides), sides)
+  return adopt(true, sides)
 }
 
 /**
@@ -162,9 +120,8 @@ export function openSides(sides: EditSides): EditState {
  *
  * Clean (or disarmed): adopt — the editor follows the file, so the drawer
  * keeps up with the agent exactly as it did before editing existed, and an
- * armed editor whose file turned CRLF underneath disarms with the payload
- * adopted (clean costs no edits, and an armed editor must never hold text
- * the textarea would normalise). Dirty: keep the buffer whatever the payload
+ * armed editor adopts the fresh file format. Unsupported formats disarm.
+ * Dirty: keep the buffer whatever the payload
  * says (a poll must never overwrite unsaved edits) and record whether the
  * file itself moved, which is what the reload-and-lose-edits banner keys on.
  * An index-only change (same targetSha) leaves the flag down: the diff moved,
@@ -172,18 +129,18 @@ export function openSides(sides: EditSides): EditState {
  */
 export function applySides(edit: EditState, sides: EditSides): EditState {
   if (!isDirty(edit)) {
-    return adopt(edit.armed && editableSides(sides), sides)
+    const ending = lineEndingOf(sides.targetText)
+    return adopt(edit.armed, sides, ending ?? (sides.targetSha === edit.baseSha ? edit.lineEnding : null))
   }
   return { ...edit, conflict: sides.targetSha !== edit.baseSha }
 }
 
 /**
  * The banner's reload action, on the user's explicit say-so: drop the edits
- * onto the fresh text with a clean, current basis — and disarmed when the
- * fresh text carries CRLF, for the same reason arming refuses it.
+ * onto the fresh text and its line ending.
  */
 export function reloadSides(edit: EditState, sides: EditSides): EditState {
-  return adopt(editableSides(sides), sides)
+  return adopt(true, sides)
 }
 
 /**
@@ -259,8 +216,8 @@ export function paneDirtyReport(guard: LeaveGuard, dirty: boolean): LeaveGuard {
  * the write was in flight stays dirty against the new basis, so it stays
  * visible as unsaved rather than being silently declared written.
  */
-export function applySaveOk(edit: EditState, savedText: string, sha: string): EditState {
-  return { ...edit, baseSha: sha, baseText: savedText, conflict: false }
+export function applySaveOk(edit: EditState, savedText: string, sha: string, lineEnding = edit.lineEnding): EditState {
+  return { ...edit, baseSha: sha, baseText: savedText, lineEnding, conflict: false }
 }
 
 /**

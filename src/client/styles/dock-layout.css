@@ -134,12 +134,16 @@
   .docked[data-dock-page='files'] .diffPane, .docked[data-dock-page='files'] .fbMain { display: none; }
 }
 @container (min-width: 901px) {
-  .docked[data-dock-page='files'] .treeCol + .paneDivider, .docked[data-dock-page='files'] .fbTree + .paneDivider { display: flex; }
-  .docked[data-dock-page='files'] .fbTree { width: 28%; min-width: var(--gs-min-tree); max-width: 400px; }
+  .docked:is([data-dock-page='files'], [data-dock-page='code']) :is(.treeCol, .fbTree) { display: flex; }
+  .docked:is([data-dock-page='files'], [data-dock-page='code']) :is(.treeCol, .fbTree) + .paneDivider { display: flex; }
+  .docked .fbTree { flex: 0 1 auto; width: 28%; min-width: var(--gs-min-tree); max-width: 400px; }
+  .docked[data-dock-page='code'] .compareBar { display: flex; }
+  .docked[data-dock-page='code'] .dockListHeader > button:last-child,
+  .docked:not([data-history-split]) .dockListHeader > button:last-child { display: none; }
+  .docked[data-history-split][data-dock-page='code'] .treeCol { width: 22%; max-width: 30% !important; }
 }
 
-/* A wide history keeps the log visible and gives the remaining width to one
-   detail pane. File navigation never takes a third column from the diff. */
+/* A wide history keeps the log visible and opens the tree before the diff. */
 .docked[data-history-split] .commitsPane {
   display: flex; width: 32%; min-width: var(--gs-min-commits); max-width: 45% !important;
   flex: 0 1 auto; height: auto; max-height: none;

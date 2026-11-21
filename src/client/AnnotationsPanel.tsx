@@ -1,18 +1,14 @@
 import { useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { UserTextNodeProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { insertAnnotations, type AnnotationBatch } from './annotations.ts'
+import { annotationItemsForDraft, insertAnnotations, MAX_ANNOTATIONS, type AnnotationBatch } from './annotations.ts'
 import { useAnnotationActions } from './FileActions.tsx'
 import { ActionGlyph, IconActionButton } from './IconActionButton.tsx'
 import { ReferenceRevealNavigation } from './use-reference-reveal.tsx'
 import { WorkbenchReferenceChip } from './WorkbenchReferenceChip.tsx'
-import type { WorkbenchLink, WorkbenchReference } from './workbench-reference.ts'
+import { referenceLocationLabel, type WorkbenchLink, type WorkbenchReference } from './workbench-reference.ts'
 import type { Translate } from './git-workbench-types.ts'
 import css from './GitWorkbenchPanel.module.css'
 
-export function annotationLabel(reference: WorkbenchReference): string {
-  const first = reference.displayedSnapshot?.startLine, last = reference.displayedSnapshot?.endLine
-  return reference.path.split('/').at(-1)! + (first === undefined ? '' : `:${first}${last && last !== first ? `–${last}` : ''}`)
-}
 function Source({ reference, t }: { reference: WorkbenchReference; t: Translate }): ReactNode {
   const view = reference.view
   const side = useMemo(() => {
@@ -42,13 +38,22 @@ function PendingAnnotations({ t, actions }: { t: Translate; actions: NonNullable
   useLayoutEffect(() => { if (editing && actions.active) textarea.current?.focus() }, [editing?.id, actions.active])
   if (!state.items.length && !editing) return null
   const attempt = (action: () => void): void => { try { action() } catch { actions.report('annotationCapacity') } }
+  const save = (): void => attempt(() => { if (store.save(sessionId)) actions.report(null) })
+  const canAdd = actions.active && (editing ? !!editing.note.trim() : state.items.length > 0)
   const add = (): void => {
-    if (!actions.active || !state.items.length || editing) return
-    const items = state.items
+    if (!actions.active) return
+    const captured = store.get(sessionId)
+    const items = annotationItemsForDraft(captured)
+    if (!items.length) return
+    if (items.length > MAX_ANNOTATIONS) { actions.report('annotationCapacity'); return }
     try {
       const result = insertAnnotations(actions.bridge, sessionId, actions.draftActions,
         { version: 1, annotations: items.map(({ reference, note }) => ({ reference, note })) }, t('annotationCount', { n: items.length }))
-      if (result === 'inserted') { store.complete(sessionId, items); setExpanded(false) }
+      if (result === 'inserted') {
+        store.complete(sessionId, captured.items, captured.editing)
+        actions.report(null)
+        setExpanded(false)
+      }
       else actions.report(result === 'changed' ? 'fileReferenceChanged' : 'fileReferenceUnavailable')
     } catch { actions.report('fileReferenceFailed') }
   }
@@ -57,30 +62,30 @@ function PendingAnnotations({ t, actions }: { t: Translate; actions: NonNullable
       <button type="button" className={css.annotationsToggle} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <ActionGlyph icon="annotate" /><span>{t('annotationCount', { n: state.items.length })}</span><ActionGlyph icon={expanded ? 'previous' : 'next'} />
       </button>
-      <button type="button" className={css.annotationAdd} disabled={!actions.active || !state.items.length || !!editing} onClick={add}>
+      <button type="button" className={css.annotationAdd} disabled={!canAdd} onClick={add}>
         <ActionGlyph icon="conversation" /><span>{t('annotationAddDraft')}</span>
       </button>
     </header>
     {expanded && state.items.length ? <div className={css.annotationsList}>
       {state.items.map(item => <div className={css.annotationItem} key={item.id}>
         <div className={css.annotationItemHeading}><button type="button" className={css.annotationLocation} title={item.reference.path}
-          disabled={!navigation} onClick={() => navigation?.navigation.open(sessionId, item.reference)}>{annotationLabel(item.reference)}</button>
+          disabled={!navigation} onClick={() => navigation?.navigation.open(sessionId, item.reference)}>{referenceLocationLabel(item.reference.path, item.reference.displayedSnapshot, t)}</button>
           <IconActionButton icon="edit" label={t('annotationEdit')} disabled={!!editing || !actions.active} onClick={() => store.edit(sessionId, item.id)} />
           <IconActionButton icon="remove" label={t('annotationRemove')} disabled={!actions.active} onClick={() => store.remove(sessionId, item.id)} />
         </div><Source reference={item.reference} t={t} /><p>{item.note}</p>
       </div>)}
     </div> : null}
     {editing ? <div className={css.annotationComposer}>
-      <strong title={editing.reference.path}>{annotationLabel(editing.reference)}</strong><Source reference={editing.reference} t={t} />
+      <strong title={editing.reference.path}>{referenceLocationLabel(editing.reference.path, editing.reference.displayedSnapshot, t)}</strong><Source reference={editing.reference} t={t} />
       <textarea ref={textarea} value={editing.note} maxLength={8192} placeholder={t('annotationPlaceholder')} aria-label={t('annotationWrite')}
         disabled={!actions.active} onChange={event => attempt(() => store.write(sessionId, event.target.value))}
         onKeyDown={event => {
-          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); attempt(() => { store.save(sessionId) }) }
+          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); save() }
           if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); textarea.current?.blur() }
         }} />
       <div className={css.annotationComposerFooter}><span>{t('annotationDraftHint')}</span>
-        <button type="button" disabled={!actions.active} onClick={() => store.cancel(sessionId)}>{t('cancel')}</button>
-        <button type="button" disabled={!actions.active || !editing.note.trim()} onClick={() => attempt(() => { store.save(sessionId) })}>{t('annotationSave')}</button>
+        <button type="button" disabled={!actions.active} onClick={() => { store.cancel(sessionId); actions.report(null) }}>{t('cancel')}</button>
+        <button type="button" disabled={!actions.active || !editing.note.trim()} onClick={save}>{t('annotationSave')}</button>
       </div>
     </div> : null}
   </section>
@@ -104,7 +109,7 @@ export function AnnotationBatchReview({ batch, t, onSelect }: { batch: Annotatio
   return <div className={css.annotationReview} aria-label={t('annotations')}>
     <strong>{t('annotationCount', { n: batch.annotations.length })}</strong>
     {batch.annotations.map((item, index) => <div className={css.annotationItem} key={index}>
-      <button type="button" className={css.annotationLocation} title={`${item.reference.repository}\n${item.reference.path}`} onClick={() => onSelect(item.reference)}>{annotationLabel(item.reference)}</button>
+      <button type="button" className={css.annotationLocation} title={`${item.reference.repository}\n${item.reference.path}`} onClick={() => onSelect(item.reference)}>{referenceLocationLabel(item.reference.path, item.reference.displayedSnapshot, t)}</button>
       <Source reference={item.reference} t={t} /><p>{item.note}</p>
     </div>)}
   </div>

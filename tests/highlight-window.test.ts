@@ -27,6 +27,15 @@ function commentedFile(lines: number, openAt: number, closeAt: number): string[]
 }
 
 describe('highlightWindow', () => {
+  it('uses Harness syntax color variables in both Harness schemes', () => {
+    const lines = ['const message = "hello"']
+    for (const palette of ['dsh-light', 'dsh-dark']) {
+      const colors = colours(highlightWindow(lines, 'typescript', shikiThemeOf(palette), 0, 1)?.[0])
+      expect(colors).toContain('var(--gs-shiki-token-keyword)')
+      expect(colors).toContain('var(--gs-shiki-token-string-expression)')
+    }
+  })
+
   it('keeps the file pass on lines that look like comment continuations', () => {
     // The two-pass rule: a line the reader would read as comment text keeps
     // the file pass, and everything else is re-lexed alone so a diff hunk

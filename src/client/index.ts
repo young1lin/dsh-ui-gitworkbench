@@ -29,6 +29,8 @@ import { createElement } from 'react'
 import { WorkbenchCloseGuards } from './workbench-dock.ts'
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorktreeFrame } from '../workbench-change.ts'
+import type { LocatedBlameLine } from '../blame.ts'
+import type { FolderDiscardAnswer } from '../discard-folder.ts'
 import { watchContribution, WorkbenchEvents, type WatchStream } from './workbench-events.ts'
 import { WorkbenchQuery } from './workbench-query.ts'
 import { DockedWorkbench, WorkbenchTitle, WORKBENCH_TAB } from './DockedWorkbench.tsx'
@@ -46,7 +48,7 @@ import { en, zh } from './locales.ts'
 import type { ReferenceBridge, ReferenceInput } from './file-reference.ts'
 import type { BranchSearchResult } from './git-workbench-types.ts'
 import type { FileReference, ReferenceRequest } from '../reference-contract.ts'
-import { ReferenceNavigation } from './reference-navigation.ts'
+import { ReferenceNavigation, type ReferenceNavigationOptions } from './reference-navigation.ts'
 import { WorkbenchReferenceChip } from './WorkbenchReferenceChip.tsx'
 import { workbenchReferenceRule, type WorkbenchLink } from './workbench-reference.ts'
 import { referencePaths } from './file-reference.ts'
@@ -57,6 +59,7 @@ import { AnnotationBatchNode } from './AnnotationsPanel.tsx'
 import { nativeFileContribution } from './native-file-menu.ts'
 import type { NativeFileLocation } from '../native-file.ts'
 import { ActionGlyph } from './IconActionButton.tsx'
+import { readHostFeature } from './host-feature.ts'
 
 /**
  * This plugin's dictionary namespace. It is outside dsh's `LocaleNamespaceMap`
@@ -203,6 +206,15 @@ export function apply(ctx: ClientContext): void {
             signal,
           ) as { ok: true; value: BlameAnswer } | { ok: false; error: { message?: string } }
           return result.ok ? result.value : null
+        },
+        fetchRevisionBlame: async (worktreePath, request, signal) => {
+          const endpoint = 'gitWorkbench/revisionBlame'
+          const result = await readHostFeature<LocatedBlameLine[] | null>(endpoint, () => connection.rpc.call(
+            '/api', endpoint,
+            { args: { worktreePath: worktreePath ?? '', request } },
+            signal,
+          ), signal)
+          return result === 'host-outdated' ? result : result.ok ? result.value : null
         },
         // One file's bytes, when the host's signature check confirms they are
         // an image. Asked only for a file the text side has already declined,
@@ -399,6 +411,15 @@ export function apply(ctx: ClientContext): void {
             return { kind: 'failed', error: error instanceof Error ? error.message : String(error) }
           }
         },
+        fetchDiscardFolderPlan: async (worktreePath: string | undefined, folder: string, signal: AbortSignal): Promise<FolderDiscardAnswer | 'host-outdated'> => {
+          const endpoint = 'gitWorkbench/discardFolderPlan'
+          const result = await readHostFeature<FolderDiscardAnswer>(endpoint, () => connection.rpc.call(
+            '/api', endpoint,
+            { args: { worktreePath: worktreePath ?? '', folder } },
+            signal,
+          ), signal)
+          return result === 'host-outdated' ? result : result.ok ? result.value : { error: result.error.message ?? '' }
+        },
         runGitOp: async (op: GitOpName, worktreePath: string | undefined, payload: GitOpPayload, signal: AbortSignal): Promise<GitOpResult> => {
           const result = await connection.rpc.call(
             '/api',
@@ -415,14 +436,14 @@ export function apply(ctx: ClientContext): void {
   const references = new ReferenceNavigation()
   const linkRequests = new Map<string, AbortController>()
   let openDock: ((sessionId: string) => boolean) | undefined
-  const openReference = async (sessionId: string, link: WorkbenchLink): Promise<boolean> => {
-    if (!openDock?.(sessionId)) return false
+  const openReference = async (sessionId: string, link: WorkbenchLink, options?: ReferenceNavigationOptions): Promise<boolean> => {
     linkRequests.get(sessionId)?.abort()
     const controller = new AbortController()
     linkRequests.set(sessionId, controller)
     try {
       let target = 'reference' in link ? link.reference : null
       if (!target && 'legacyPath' in link) {
+        if (!openDock?.(sessionId)) return false
         const absolute = link.legacyPath.replace(/\\/g, '/')
         const stats = await adapters().fetchStats(absolute.slice(0, absolute.lastIndexOf('/')), controller.signal, false)
         const root = stats?.repoRoot?.replace(/\\/g, '/').replace(/\/$/, '')
@@ -431,10 +452,12 @@ export function apply(ctx: ClientContext): void {
         target = { version: 1, repository: root, path, absolutePath: referencePaths(root, path).absolute, view: { kind: 'working' }, deleted: false }
       }
       if (!target || controller.signal.aborted || !openDock?.(sessionId)) return false
-      references.open(sessionId, target)
+      references.open(sessionId, target, options)
       return true
     } finally { if (linkRequests.get(sessionId) === controller) linkRequests.delete(sessionId) }
   }
+  const openSentReference = (sessionId: string, link: WorkbenchLink): Promise<boolean> =>
+    openReference(sessionId, link, {})
   const openBatch: Parameters<typeof annotationInputSource>[0] = async (sessionId, batch) => {
     if (!openDock?.(sessionId) || !batch.annotations[0]) return false
     linkRequests.get(sessionId)?.abort()
@@ -468,10 +491,10 @@ export function apply(ctx: ClientContext): void {
     text.effect(() => text.uiConversation.userText.register(workbenchReferenceRule))
     text.effect(() => text.uiConversation.userText.register(annotationRule))
     text.slots.inject('conversation.user.text.node', () => text.slots.register({
-      name: 'conversation.user.text.node', key: 'git-workbench', priority: 200, locale: NS, inject: () => ({ openReference }),
+      name: 'conversation.user.text.node', key: 'git-workbench', priority: 200, locale: NS, inject: () => ({ openReference: openSentReference }),
     }, WorkbenchReferenceChip))
     text.slots.inject('conversation.user.text.node', () => text.slots.register({
-      name: 'conversation.user.text.node', key: 'git-workbench-annotations', priority: 200, locale: NS, inject: () => ({ openReference }),
+      name: 'conversation.user.text.node', key: 'git-workbench-annotations', priority: 200, locale: NS, inject: () => ({ openReference: openSentReference }),
     }, AnnotationBatchNode))
   })
   ctx.inject(['inputTriggers'], input => {

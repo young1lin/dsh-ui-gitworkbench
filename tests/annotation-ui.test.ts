@@ -9,7 +9,7 @@ vi.mock('../src/client/GitWorkbenchPanel.module.css', () => ({ default: {} }))
 afterEach(() => vi.unstubAllGlobals())
 
 describe('annotation composer integration', () => {
-  it.each([en, zh])('keeps pending notes on a failed CAS and inserts the complete group once on retry', async dictionary => {
+  it.each([en, zh])('enables direct draft insertion while writing and retains pending notes on failure', async dictionary => {
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
     vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
     const store = new AnnotationStore(), focus = vi.fn()
@@ -25,22 +25,27 @@ describe('annotation composer integration', () => {
     }), { createNodeMock: node => node.type === 'textarea' ? { focus } : null }) })
     try {
       const buttons = () => renderer!.root.findAllByType('button')
+      const add = () => buttons().find(button => button.findAllByType('span').some(span => span.children.includes(t('annotationAddDraft'))))!
       await act(async () => { buttons().find(button => button.props['aria-label'] === t('annotationWrite'))!.props.onClick() })
       expect(focus).toHaveBeenCalled()
       expect(store.get('one').editing?.reference).toMatchObject({ repository: 'C:/repo/topic', deleted: true, code: 'removed();\r', displayedSnapshot: { side: 'old' } })
+      expect(renderer!.root.findByType('strong').children).toEqual([`gone.ts · ${t('referenceOldRange', { range: '4' })}`])
+      expect(add().props.disabled).toBe(true)
       act(() => renderer!.root.findByType('textarea').props.onChange({ target: { value: 'first note' } }))
-      act(() => buttons().find(button => button.children.includes(t('annotationSave')))!.props.onClick())
-      act(() => { store.begin('one', { ...store.get('one').items[0]!.reference, path: 'another.ts', absolutePath: 'C:/repo/topic/another.ts' }); store.write('one', 'second note'); store.save('one') })
-      const add = () => buttons().find(button => button.findAllByType('span').some(span => span.children.includes(t('annotationAddDraft'))))!
+      expect(add().props.disabled).toBe(false)
       act(() => add().props.onClick())
-      expect(store.get('one').items).toHaveLength(2)
+      expect(store.get('one').editing?.note).toBe('first note')
+      act(() => buttons().find(button => button.children.includes(t('annotationSave')))!.props.onClick())
+      act(() => { store.begin('one', { ...store.get('one').items[0]!.reference, path: 'another.ts', absolutePath: 'C:/repo/topic/another.ts' }); store.write('one', 'second note') })
+      expect(add().props.disabled).toBe(false)
       input.insertReference.mockImplementationOnce(() => { throw new Error('input unavailable') })
       act(() => add().props.onClick())
-      expect(store.get('one').items).toHaveLength(2)
+      expect(store.get('one').items).toHaveLength(1)
+      expect(store.get('one').editing?.note).toBe('second note')
       expect(renderer!.root.findByProps({ role: 'status' }).children).toEqual([t('fileReferenceFailed')])
       input.insertReference.mockReturnValue(true)
       act(() => add().props.onClick())
-      expect(store.get('one').items).toHaveLength(0)
+      expect(store.get('one')).toEqual({ items: [], editing: null })
       expect(input.insertReference).toHaveBeenCalledTimes(3)
       const sent = input.insertReference.mock.calls[2]![0] as { ref: string }
       const body = sent.ref.slice(sent.ref.indexOf('\n', 1) + 1, sent.ref.lastIndexOf('\n```'))

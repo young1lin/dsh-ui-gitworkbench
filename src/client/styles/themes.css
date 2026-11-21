@@ -1,5 +1,137 @@
 /* ============================ theme palettes ============================ */
 
+/* Built-in DSH colors cover hosts without a token and let the workbench pin
+   a scheme even when the app is displaying the other one. */
+.overlay[data-gs-theme='dsh-light'] {
+  color-scheme: light;
+  --gs-bg: var(--gs-dsh-bg, #fff);
+  --gs-panel: var(--gs-dsh-panel, #fff);
+  --gs-raise: var(--gs-dsh-hover, rgb(38 49 72 / 6%));
+  --gs-border: var(--gs-dsh-border, rgb(0 0 0 / 10%));
+  --gs-border-soft: var(--gs-dsh-border-soft, rgb(0 0 0 / 4%));
+  --gs-fg: var(--gs-dsh-fg, #0f1115);
+  --gs-fg-muted: var(--gs-dsh-fg-muted, #61666b);
+  --gs-fg-dim: var(--gs-dsh-fg-dim, #81858c);
+  --gs-fg-faint: var(--gs-dsh-fg-faint, #adb2b8);
+  --gs-fg-fainter: var(--gs-dsh-fg-fainter, #e1e5ee);
+  --gs-accent: var(--gs-dsh-accent, #4176e6);
+  --gs-on-accent: var(--gs-dsh-on-accent, #fff);
+  --gs-accent-bg: var(--gs-dsh-active, rgb(38 49 72 / 10%));
+  --gs-accent-border: var(--gs-border);
+  --gs-add: var(--gs-dsh-add, #01a241);
+  --gs-del: var(--gs-dsh-del, #ba2723);
+  --gs-warn: var(--gs-dsh-warn, #dd8629);
+  --gs-info: var(--gs-accent);
+  --gs-add-line: var(--gs-dsh-add-line, #e6f4e7);
+  --gs-del-line: var(--gs-dsh-del-line, #fce6e2);
+  --gs-add-num: var(--gs-dsh-add-num, #edf7ed);
+  --gs-del-num: var(--gs-dsh-del-num, #fdece9);
+  --gs-add-word: color-mix(in srgb, var(--gs-add) 18%, var(--gs-add-line));
+  --gs-del-word: color-mix(in srgb, var(--gs-del) 18%, var(--gs-del-line));
+  --gs-add-bg: var(--gs-add-line);
+  --gs-del-bg: var(--gs-del-line);
+  --gs-warn-bg: var(--gs-dsh-warn-bg, #fef5e7);
+  --gs-info-bg: var(--gs-dsh-info-bg, #e4edfd);
+  --gs-hunk: var(--gs-info-bg);
+  --gs-neutral-bg: var(--gs-accent-bg);
+  --gs-backdrop: var(--gs-dsh-backdrop, rgb(0 0 0 / 24%));
+  --gs-shadow: var(--gs-dsh-shadow, rgb(0 0 0 / 12%));
+  --gs-shiki-foreground: var(--gs-fg);
+  --gs-shiki-token-constant: var(--gs-dsh-code-constant, #1c7ed6);
+  --gs-shiki-token-string: var(--gs-dsh-code-string, #2f9e44);
+  --gs-shiki-token-comment: var(--gs-dsh-code-comment, #868e96);
+  --gs-shiki-token-keyword: var(--gs-dsh-code-keyword, #d6336c);
+  --gs-shiki-token-parameter: var(--gs-dsh-code-parameter, #e8590c);
+  --gs-shiki-token-function: var(--gs-dsh-code-function, #6741d9);
+  --gs-shiki-token-string-expression: var(--gs-dsh-code-string-expression, #2b8a3e);
+  --gs-shiki-token-punctuation: var(--gs-dsh-code-punctuation, #495057);
+  --gs-shiki-token-link: var(--gs-dsh-code-link, #1971c2);
+}
+.overlay[data-gs-theme='dsh-dark'] {
+  color-scheme: dark;
+  --gs-bg: var(--gs-dsh-bg, #151517);
+  --gs-panel: var(--gs-dsh-panel, #2c2c2e);
+  --gs-raise: var(--gs-dsh-hover, rgb(255 255 255 / 8%));
+  --gs-border: var(--gs-dsh-border, rgb(255 255 255 / 12%));
+  --gs-border-soft: var(--gs-dsh-border-soft, rgb(255 255 255 / 6%));
+  --gs-fg: var(--gs-dsh-fg, #f9fafb);
+  --gs-fg-muted: var(--gs-dsh-fg-muted, #cfd3d6);
+  --gs-fg-dim: var(--gs-dsh-fg-dim, #adb2b8);
+  --gs-fg-faint: var(--gs-dsh-fg-faint, #81858c);
+  --gs-fg-fainter: var(--gs-dsh-fg-fainter, #43454a);
+  --gs-accent: var(--gs-dsh-accent, #7aaaff);
+  --gs-on-accent: var(--gs-dsh-on-accent, #0f1115);
+  --gs-accent-bg: var(--gs-dsh-active, rgb(255 255 255 / 14%));
+  --gs-accent-border: var(--gs-border);
+  --gs-add: var(--gs-dsh-add, #41c977);
+  --gs-del: var(--gs-dsh-del, #fa423e);
+  --gs-warn: var(--gs-dsh-warn, #dd8629);
+  --gs-info: var(--gs-accent);
+  --gs-add-line: var(--gs-dsh-add-line, #1f3124);
+  --gs-del-line: var(--gs-dsh-del-line, #3c1f1b);
+  --gs-add-num: var(--gs-dsh-add-num, #132016);
+  --gs-del-num: var(--gs-dsh-del-num, #28130e);
+  --gs-add-word: color-mix(in srgb, var(--gs-add) 18%, var(--gs-add-line));
+  --gs-del-word: color-mix(in srgb, var(--gs-del) 18%, var(--gs-del-line));
+  --gs-add-bg: var(--gs-add-line);
+  --gs-del-bg: var(--gs-del-line);
+  --gs-warn-bg: var(--gs-dsh-warn-bg, #27241f);
+  --gs-info-bg: var(--gs-dsh-info-bg, #34415b);
+  --gs-hunk: var(--gs-info-bg);
+  --gs-neutral-bg: var(--gs-accent-bg);
+  --gs-backdrop: var(--gs-dsh-backdrop, rgb(0 0 0 / 50%));
+  --gs-shadow: var(--gs-dsh-shadow, rgb(0 0 0 / 20%));
+  --gs-shiki-foreground: var(--gs-fg);
+  --gs-shiki-token-constant: var(--gs-dsh-code-constant, #4dabf7);
+  --gs-shiki-token-string: var(--gs-dsh-code-string, #69db7c);
+  --gs-shiki-token-comment: var(--gs-dsh-code-comment, #adb5bd);
+  --gs-shiki-token-keyword: var(--gs-dsh-code-keyword, #faa2c1);
+  --gs-shiki-token-parameter: var(--gs-dsh-code-parameter, #ffa94d);
+  --gs-shiki-token-function: var(--gs-dsh-code-function, #b197fc);
+  --gs-shiki-token-string-expression: var(--gs-dsh-code-string-expression, #8ce99a);
+  --gs-shiki-token-punctuation: var(--gs-dsh-code-punctuation, #ced4da);
+  --gs-shiki-token-link: var(--gs-dsh-code-link, #74c0fc);
+}
+
+/* ThemePresenter publishes the live palette on body, including theme overrides.
+   Use those tokens while the two schemes agree, for both docked and portalled UI. */
+:global(body:not([data-ds-dark-theme])) .overlay[data-gs-theme='dsh-light'],
+:global(body[data-ds-dark-theme]) .overlay[data-gs-theme='dsh-dark'] {
+  --gs-dsh-bg: var(--dsw-alias-bg-base);
+  --gs-dsh-panel: var(--dsw-alias-bg-layer-2);
+  --gs-dsh-hover: var(--dsw-alias-interactive-bg-hover);
+  --gs-dsh-border: var(--dsw-alias-border-l2);
+  --gs-dsh-border-soft: var(--dsw-alias-border-l1);
+  --gs-dsh-fg: var(--dsw-alias-label-primary);
+  --gs-dsh-fg-muted: var(--dsw-alias-label-secondary);
+  --gs-dsh-fg-dim: var(--dsw-alias-label-tertiary);
+  --gs-dsh-fg-faint: var(--dsw-alias-label-caption);
+  --gs-dsh-fg-fainter: var(--dsw-alias-label-dimmed);
+  --gs-dsh-accent: var(--dsw-alias-link);
+  --gs-dsh-on-accent: var(--dsw-alias-label-primary-foreground);
+  --gs-dsh-active: var(--dsw-alias-interactive-bg-active);
+  --gs-dsh-add: var(--dsw-alias-file-diff-added-marker);
+  --gs-dsh-del: var(--dsw-alias-file-diff-deleted-marker);
+  --gs-dsh-warn: var(--dsw-alias-state-warn-label);
+  --gs-dsh-add-line: var(--dsw-alias-file-diff-added-bg);
+  --gs-dsh-del-line: var(--dsw-alias-file-diff-deleted-bg);
+  --gs-dsh-add-num: var(--dsw-alias-file-diff-added-gutter);
+  --gs-dsh-del-num: var(--dsw-alias-file-diff-deleted-gutter);
+  --gs-dsh-warn-bg: var(--dsw-alias-state-warn-tertiary);
+  --gs-dsh-info-bg: var(--dsw-alias-state-business-tertiary);
+  --gs-dsh-backdrop: var(--dsw-alias-bg-mask-1);
+  --gs-dsh-shadow: var(--dsw-alias-bg-mask-2);
+  --gs-dsh-code-constant: var(--shiki-token-constant);
+  --gs-dsh-code-string: var(--shiki-token-string);
+  --gs-dsh-code-comment: var(--shiki-token-comment);
+  --gs-dsh-code-keyword: var(--shiki-token-keyword);
+  --gs-dsh-code-parameter: var(--shiki-token-parameter);
+  --gs-dsh-code-function: var(--shiki-token-function);
+  --gs-dsh-code-string-expression: var(--shiki-token-string-expression);
+  --gs-dsh-code-punctuation: var(--shiki-token-punctuation);
+  --gs-dsh-code-link: var(--shiki-token-link);
+}
+
 /* GitHub — the default, and the reference the other palettes are balanced against. */
 .overlay[data-gs-theme='github-dark'] {
   --gs-bg: #0d1117; --gs-panel: #161b22; --gs-raise: #21262d;

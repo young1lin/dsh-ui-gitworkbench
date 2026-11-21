@@ -20,7 +20,7 @@ export function matchesReferenceSource(target: WorkbenchReference, scope: Refere
 }
 
 /** Read just the referenced characters from the retained CodeMirror document. */
-export function savedSelectionRange(doc: Text, target: WorkbenchReference, side: 'old' | 'new', offset = 0): SourceRange | null {
+export function savedSelectionRange(doc: Text, target: WorkbenchReference, side: 'old' | 'new', offset = 0, lineBreak = '\n'): SourceRange | null {
   const saved = target.displayedSnapshot
   if (target.code === undefined || saved?.kind !== 'selection' || saved.side !== side) return null
   const first = (saved.startLine ?? 0) - offset, last = (saved.endLine ?? saved.startLine ?? 0) - offset
@@ -29,7 +29,7 @@ export function savedSelectionRange(doc: Text, target: WorkbenchReference, side:
   const start = saved.startColumn ?? 1, end = saved.endColumn ?? b.length + 1
   if (start < 1 || end < 1 || start > a.length + 1 || end > b.length + 1) return null
   const from = a.from + start - 1, to = b.from + end - 1
-  return from < to && doc.sliceString(from, to) === target.code ? { from, to } : null
+  return from < to && doc.sliceString(from, to, lineBreak) === target.code ? { from, to } : null
 }
 
 function hunkSide(doc: Text, range: readonly [number, number], lines: readonly string[]): SourceRange | null {
@@ -44,7 +44,7 @@ function hunkSide(doc: Text, range: readonly [number, number], lines: readonly s
 }
 
 /** A hunk returns to the live diff only while BOTH saved sides still agree. */
-export function savedHunkRanges(original: Text, current: Text, target: WorkbenchReference): { old: SourceRange; new: SourceRange } | null {
+export function savedHunkRanges(original: Text, current: Text, target: WorkbenchReference, lineBreak = '\n'): { old: SourceRange; new: SourceRange } | null {
   const saved = target.displayedSnapshot
   if (target.code === undefined || saved?.kind !== 'hunk' || !saved.oldRange || !saved.newRange) return null
   const rows = target.code.split('\n'), old: string[] = [], next: string[] = []
@@ -54,6 +54,7 @@ export function savedHunkRanges(original: Text, current: Text, target: Workbench
     else if (row.startsWith('+')) next.push(row.slice(1))
     else return null
   }
-  const before = hunkSide(original, saved.oldRange, old), after = hunkSide(current, saved.newRange, next)
+  const before = hunkSide(original, saved.oldRange, old)
+  const after = hunkSide(current, saved.newRange, lineBreak === '\r\n' ? next.map(line => line.replace(/\r$/, '')) : next)
   return before && after ? { old: before, new: after } : null
 }

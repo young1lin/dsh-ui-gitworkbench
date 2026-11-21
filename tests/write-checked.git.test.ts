@@ -17,6 +17,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { runWriteChecked, type WriteCheckedIo } from '../src/write-checked.js'
+import { openSides } from '../src/client/side-edit.ts'
+import { withLineEnding } from '../src/client/line-endings.ts'
 
 let repo = ''
 
@@ -27,7 +29,7 @@ function git(...args: string[]): string {
 /** What the editor would have opened with: the file's blob sha, '' when absent. */
 function diskSha(path: string): string {
   try {
-    return git('hash-object', '--', path).trim()
+    return git('hash-object', '--no-filters', '--', path).trim()
   } catch {
     return ''
   }
@@ -128,6 +130,32 @@ describe('writeChecked against a real git', () => {
     expect('error' in result).toBe(false)
   })
 
+  it.each(['\n', '\r\n'])('preserves %j through editor serialization and checked save with autocrlf', async newline => {
+    git('config', 'core.autocrlf', 'true')
+    const path = 'f.ts'
+    const source = `one${newline}two${newline}three`
+    await writeFile(join(repo, path), source)
+    const edit = openSides({ targetText: source, targetSha: diskSha(path) })
+    expect(edit.armed).toBe(true)
+    const saved = withLineEnding(edit.buffer.replace('two', 'TWO\nextra'), edit.lineEnding)
+    const { io } = repoIo()
+    const result = await runWriteChecked(io, repo, path, saved, edit.baseSha)
+    expect(result).toEqual({ ok: true, sha: diskSha(path) })
+    expect(await readFile(join(repo, path), 'utf8')).toBe(['one', 'TWO', 'extra', 'three'].join(newline))
+  })
+
+  it('detects an external line-ending conversion even when autocrlf makes Git see the same blob', async () => {
+    git('config', 'core.autocrlf', 'true')
+    const path = 'f.ts'
+    const opened = diskSha(path)
+    const converted = V1.replaceAll('\n', '\r\n')
+    await writeFile(join(repo, path), converted)
+    const { io } = repoIo()
+    const result = await runWriteChecked(io, repo, path, 'edit\n', opened)
+    expect(result).toMatchObject({ ok: false, failure: 'stale' })
+    expect(await readFile(join(repo, path), 'utf8')).toBe(converted)
+  })
+
   it('writes through a temp file in the same directory and renames it over the target', async () => {
     const opened = diskSha('f.ts')
     const writes: string[] = []
@@ -193,7 +221,7 @@ describe('writeChecked against a real git', () => {
     expect(await readFile(join(repo, 'f.ts'), 'utf8')).toBe(V1)
     expect(await tempLeftovers()).toEqual([])
     // Only the one hash ran — the write never started.
-    expect(seen).toEqual([['hash-object', '--', 'f.ts']])
+    expect(seen).toEqual([['hash-object', '--no-filters', '--', 'f.ts']])
   })
 
   it('refuses a path outside the worktree before anything runs', async () => {

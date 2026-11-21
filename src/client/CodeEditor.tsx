@@ -24,7 +24,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject, type R
 import type { EditorSelection } from './editor-quote.ts'
 import { AddExcerptButton, useExcerptMenu, type ActionFile } from './FileActions.tsx'
 import { editorExcerpt, type CodeExcerpt, type CodeSource } from './code-excerpt.ts'
-import { Compartment, EditorState, Facet, StateEffect, StateField, Text, type Extension, type Range } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, Facet, StateEffect, StateField, Text, Transaction, type Extension, type Range } from '@codemirror/state'
 import { EditorView, ViewPlugin, keymap, lineNumbers, drawSelection, highlightActiveLine, highlightSpecialChars, panels, Decoration, type DecorationSet, type PluginValue, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { indentUnit } from '@codemirror/language'
@@ -34,12 +34,13 @@ import css from './GitWorkbenchPanel.module.css'
 import { blameCompartment, blameField, blameGutter, setBlame } from './blame-gutter.ts'
 import { bufferDiff } from './cm-diff.ts'
 import { inlineMerge } from './inline-merge.ts'
+import type { SavedPatchDiff } from './inline-diff.ts'
 import { virtualDeletions } from './merge-deletions.ts'
 import { SEARCH_PANEL_THEME } from './cm-search-theme.ts'
 import { lineTokenRanges } from './cm-tokens.ts'
 import { visibleLineRanges } from './cm-visible-lines.ts'
 import { persistentSelection } from './cm-selection.ts'
-import { domEditorExcerpt } from './cm-code-selection.ts'
+import { domEditorExcerpt, editorSelectionExcerpt } from './cm-code-selection.ts'
 import { revealEditorReference } from './cm-reference-reveal.ts'
 import { useReferenceReveal } from './use-reference-reveal.tsx'
 import type { HighlightRun } from './highlight.ts'
@@ -419,6 +420,7 @@ const paneTheme = EditorView.theme({
   '.cm-deletedChunk .cm-deletedLine > del': { textDecoration: 'none' },
   '.cm-deletedChunk .cm-deletedText': { background: 'var(--gs-del-word)' },
   '.cm-deletedChunk ::selection': { background: 'var(--gs-accent-bg)' },
+  '.cm-gwRemoved ::selection': { background: 'var(--gs-accent-bg)' },
   '.cm-collapsedLines': { background: 'var(--gs-raise)', color: 'var(--gs-fg-dim)', border: 'none', padding: '4px 6px' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--gs-fg-dim)' },
   '.cm-cursor': { borderLeftColor: 'var(--gs-accent)' },
@@ -449,7 +451,21 @@ const paneTheme = EditorView.theme({
 
 export interface CodeEditorController { reveal: (line: number) => void; find: () => void }
 
-export function CodeEditor({ value, original, onChange, paint, paintDeleted, indent, ariaLabel, onSave, blame, notCommitted, readOnly, onBlameClick, wrap, panelHost, reference, inlineDiff = false, unchangedLabel, oldLinesLabel, autoFocus = true, controller, onCursorLine, onSelectionChange, lineOffset = 0, initialLine }: {
+const quietCarriageReturns = highlightSpecialChars({
+  specialChars: /\r/g,
+  render: () => {
+    const span = document.createElement('span')
+    span.hidden = true
+    span.setAttribute('aria-hidden', 'true')
+    return span
+  },
+})
+
+const externalText = Annotation.define<boolean>()
+
+export function CodeEditor({ value, original, onChange, paint, paintDeleted, indent, ariaLabel, onSave, blame, notCommitted, readOnly, onBlameClick, wrap, panelHost, reference, inlineDiff = false, unchangedLabel, oldLinesLabel, autoFocus = true, controller, onCursorLine, onSelectionChange, lineOffset = 0, initialLine, lineEnding, savedDiff }: {
+  lineEnding?: 'LF' | 'CRLF' | 'CR'
+  savedDiff?: SavedPatchDiff | null
   onSelectionChange?: (selection: EditorSelection | null) => void
   inlineDiff?: boolean
   unchangedLabel?: (count: number) => string
@@ -483,8 +499,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
   blame?: readonly BlameLine[] | null
   /** The drawer's own wording for a line no commit covers yet. */
   notCommitted?: string
-  /** A file the editor may show but must not change — a CRLF or non-UTF-8
-   *  file, where any save would rewrite bytes nobody touched. */
+  /** The caller uses this for staged content and unsupported file formats. */
   readOnly?: boolean
   /** A click in the blame gutter, with the 1-based line number. */
   onBlameClick?: (line: number) => void
@@ -532,8 +547,9 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
   const foldLabel = unchangedLabel?.(0)
   // Read inside CodeMirror's own callbacks, which close over the render that
   // created the view — several states old by the time a key is pressed.
-  const latest = useRef({ onChange, onSave, onBlameClick, onCursorLine, original, paint, paintDeleted, reference, unchangedLabel, oldLinesLabel, wrap, lineOffset })
-  latest.current = { onChange, onSave, onBlameClick, onCursorLine, original, paint, paintDeleted, reference, unchangedLabel, oldLinesLabel, wrap, lineOffset }
+  const lineBreak = lineEnding === 'CRLF' ? '\r\n' : lineEnding === 'CR' ? '\r' : '\n'
+  const latest = useRef({ onChange, onSave, onBlameClick, onCursorLine, original, paint, paintDeleted, reference, unchangedLabel, oldLinesLabel, wrap, lineOffset, lineBreak, savedDiff })
+  latest.current = { onChange, onSave, onBlameClick, onCursorLine, original, paint, paintDeleted, reference, unchangedLabel, oldLinesLabel, wrap, lineOffset, lineBreak, savedDiff }
   // Stable across renders so reconfiguring the gutter does not depend on a
   // callback identity that changes every time the pane re-renders.
   const pick = useRef((line: number) => { latest.current.onBlameClick?.(line) }).current
@@ -545,6 +561,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
     let heldLines: readonly string[] = []
     merger.current = inlineMerge({
       original: () => latest.current.original,
+      savedDiff: () => latest.current.savedDiff,
       label: count => latest.current.unchangedLabel?.(count) ?? String(count),
     })
     const deletions = virtualDeletions((element, text, startLine, at, basis) => {
@@ -582,7 +599,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
         const child = new EditorView({ parent: element, state: EditorState.create({ doc: oldDoc, extensions: [
           EditorState.readOnly.of(true), EditorView.editable.of(false), paneTheme, drawSelection(), persistentSelection,
           EditorView.theme({ '&': { height: '100%' }, '.cm-scroller': { overflow: 'auto' }, '.cm-line': { background: 'var(--gs-del-line)' } }),
-          highlightSpecialChars({ specialChars: /\r/g }), deletedPaint,
+          quietCarriageReturns, deletedPaint,
           wrapCompartment.of(latest.current.wrap === true ? EditorView.lineWrapping : []),
           EditorView.contentAttributes.of({ 'aria-label': `${ariaLabel}: ${element.title}` }),
           EditorView.domEventObservers({ mousedown: selectBlock }),
@@ -623,7 +640,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
       panels({ topContainer: panelHost?.current ?? undefined }),
       panelHostFacet.of(panelHost?.current ?? null),
       searchCount,
-      highlightSpecialChars({ specialChars: /\r/g }),
+      quietCarriageReturns,
       highlightActiveLine(),
       paintCompartment.of(paintFacet.of(paint)),
       wrapCompartment.of(wrap === true ? EditorView.lineWrapping : []),
@@ -643,7 +660,9 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
         ...defaultKeymap,
       ]),
       EditorView.updateListener.of(update => {
-        if (update.docChanged) latest.current.onChange(update.state.doc.toString())
+        if (update.transactions.some(tr => tr.docChanged && !tr.annotation(externalText))) {
+          latest.current.onChange(update.state.doc.toString())
+        }
         if (update.selectionSet || update.docChanged) {
           selectionOwner.current = 'new'
           setHasSelection(!update.state.selection.main.empty)
@@ -676,7 +695,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
   }, [initialLine])
 
   useReferenceReveal(reference?.file.path, reference?.source ?? {}, target => view.current !== null
-    && revealEditorReference(view.current, target, inlineDiff, removedViews.current, lineOffset))
+    && revealEditorReference(view.current, target, inlineDiff, removedViews.current, lineOffset, lineBreak))
 
   useEffect(() => {
     const current = view.current
@@ -723,7 +742,10 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
     if (current === null) return
     const held = current.state.doc.toString()
     if (held === value) return
-    current.dispatch({ changes: { from: 0, to: held.length, insert: Text.of(value.split('\n')) } })
+    current.dispatch({
+      changes: { from: 0, to: held.length, insert: Text.of(value.split('\n')) },
+      annotations: [externalText.of(true), Transaction.addToHistory.of(false)],
+    })
   }, [value])
 
   // A new painter — another file, another theme, a grammar that finished
@@ -759,14 +781,14 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
     }
     const current = view.current
     if (current) {
-      const excerpt = domEditorExcerpt(current, native, latest.current.reference?.source ?? {}, latest.current.lineOffset)
+      const excerpt = domEditorExcerpt(current, native, latest.current.reference?.source ?? {}, latest.current.lineOffset, latest.current.lineBreak)
       if (excerpt !== undefined) return excerpt
     }
     if (selectionOwner.current === 'old') return removedSelection.current?.() ?? null
     const state = view.current?.state
     if (!state || state.selection.main.empty) return null
     const { from, to } = state.selection.main
-    return editorExcerpt(state.doc, from, to, latest.current.reference?.source, latest.current.lineOffset)
+    return editorSelectionExcerpt(state, from, to, latest.current.reference?.source, latest.current.lineOffset, latest.current.lineBreak)
   }, [])
   const referencePath = reference?.file.path
   useEffect(() => {

@@ -180,6 +180,7 @@ interface FileTreeProps {
   onCheck?: (files: readonly GitFile[], state: CheckState) => void
   /** Roll one file back to HEAD; working-tree view only. */
   onDiscard?: (file: GitFile) => void
+  onDiscardFolder?: (folder: string) => void
   /** Rendered under the tree in the working-tree view only. */
   footer?: ReactNode
   /** Names what this list is OF — the working tree, or one commit, or one
@@ -189,7 +190,7 @@ interface FileTreeProps {
   scopeKey: string
 }
 
-export function FileTree({ t, loading, error, lead, files, active, onSelect, collapsed, onCollapsedChange, onCheck, onDiscard, footer, scopeKey }: FileTreeProps): ReactNode {
+export function FileTree({ t, loading, error, lead, files, active, onSelect, collapsed, onCollapsedChange, onCheck, onDiscard, onDiscardFolder, footer, scopeKey }: FileTreeProps): ReactNode {
   /**
    * The filter over this list. Local, because it describes a way of LOOKING at
    * the pane rather than anything the drawer stores: closing and reopening on
@@ -251,13 +252,14 @@ export function FileTree({ t, loading, error, lead, files, active, onSelect, col
   // the trampolines the rows see never change identity. The undefined-ness of
   // onCheck/onDiscard still decides whether ticks and roll-backs render at
   // all, so it is passed through as the ternary, not hidden inside.
-  const latestRowHandlers = useRef({ onSelect, onCheck, onDiscard })
-  latestRowHandlers.current = { onSelect, onCheck, onDiscard }
+  const latestRowHandlers = useRef({ onSelect, onCheck, onDiscard, onDiscardFolder })
+  latestRowHandlers.current = { onSelect, onCheck, onDiscard, onDiscardFolder }
   const selectRow = useCallback((path: string): void => { latestRowHandlers.current.onSelect(path) }, [])
   const checkRow = useCallback((files: readonly GitFile[], state: CheckState): void => {
     latestRowHandlers.current.onCheck?.(files, state)
   }, [])
   const discardRow = useCallback((file: GitFile): void => { latestRowHandlers.current.onDiscard?.(file) }, [])
+  const discardFolder = useCallback((folder: string): void => { latestRowHandlers.current.onDiscardFolder?.(folder) }, [])
 
   return (
     <div className={css.treeWrap}>
@@ -369,7 +371,8 @@ export function FileTree({ t, loading, error, lead, files, active, onSelect, col
             onToggle={toggleOne} onSelect={selectRow}
             onCheck={onCheck !== undefined ? checkRow : undefined}
             onDiscard={onDiscard !== undefined ? discardRow : undefined}
-            stageLabels={stageLabels} discardLabel={t('discardAction')}
+            onDiscardFolder={onDiscardFolder !== undefined ? discardFolder : undefined}
+            stageLabels={stageLabels} discardLabel={t('discardAction')} discardFolderLabel={t('discardFolderAction')}
           />
         </ul>
       )}
@@ -454,15 +457,14 @@ interface TreeChildrenProps {
   /** Add or remove files from the commit set. Undefined outside the working-tree
    *  view, where what a commit contains was decided long ago. */
   onCheck?: (files: readonly GitFile[], state: CheckState) => void
-  /** Roll one file back to HEAD. Undefined outside the working-tree view for
-   *  the same reason `onCheck` is: a commit's files are history, and there is
-   *  nothing there to roll back. Directories never offer it — the irreversible
-   *  action does not get a gesture that takes a subtree with it. */
+  /** Roll back working-tree changes. */
   onDiscard?: (file: GitFile) => void
+  onDiscardFolder?: (folder: string) => void
   /** Pre-translated, so the row does not have to carry `t` for two strings. */
   stageLabels: { stage: string; unstage: string }
   /** Label for the roll-back action, pre-translated like `stageLabels`. */
   discardLabel?: string
+  discardFolderLabel?: string
 }
 
 /** Memoised so a drawer render that moves no row skips the whole recursion:
@@ -470,7 +472,7 @@ interface TreeChildrenProps {
  *  only changes when the list really did (tree from a memo, collapsed Set,
  *  the trampolines above). A commit-draft keystroke re-renders the toolbar
  *  and the box under the tree — not hundreds of file rows. */
-const TreeChildren = memo(function TreeChildren({ node, depth, active, collapsed, onToggle, onSelect, onCheck, onDiscard, stageLabels, discardLabel }: TreeChildrenProps): ReactNode {
+const TreeChildren = memo(function TreeChildren({ node, depth, active, collapsed, onToggle, onSelect, onCheck, onDiscard, onDiscardFolder, stageLabels, discardLabel, discardFolderLabel }: TreeChildrenProps): ReactNode {
   const fileActions = useFileActions()
   const dirNodes = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))
   const fileNodes = [...node.files].sort((a, b) => basePart(a.path).localeCompare(basePart(b.path)))
@@ -510,6 +512,11 @@ const TreeChildren = memo(function TreeChildren({ node, depth, active, collapsed
                   {dir.deleted > 0 ? <span className={css.fileCountDel}>−{dir.deleted}</span> : null}
                 </span>
               </button>
+              {onDiscardFolder !== undefined ? (
+                <button type="button" className={css.fileDiscard} title={discardFolderLabel}
+                  aria-label={`${discardFolderLabel ?? ''} ${dir.path}`}
+                  onClick={() => onDiscardFolder(dir.path)}><RollbackGlyph /></button>
+              ) : null}
             </div>
             {open ? (
               <ul
@@ -518,7 +525,9 @@ const TreeChildren = memo(function TreeChildren({ node, depth, active, collapsed
                 // row's tick — so the tick's width is part of the offset.
                 style={{ [RAIL_VAR]: `${checkColumn + TREE_BASE_INDENT + depth * TREE_INDENT + TREE_RAIL_OFFSET}px` } as CSSProperties}
               >
-                <TreeChildren node={dir} depth={depth + 1} active={active} collapsed={collapsed} onToggle={onToggle} onSelect={onSelect} onCheck={onCheck} onDiscard={onDiscard} stageLabels={stageLabels} discardLabel={discardLabel} />
+                <TreeChildren node={dir} depth={depth + 1} active={active} collapsed={collapsed}
+                  onToggle={onToggle} onSelect={onSelect} onCheck={onCheck} onDiscard={onDiscard} onDiscardFolder={onDiscardFolder}
+                  stageLabels={stageLabels} discardLabel={discardLabel} discardFolderLabel={discardFolderLabel} />
               </ul>
             ) : null}
           </li>

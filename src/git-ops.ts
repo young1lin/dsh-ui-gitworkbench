@@ -255,6 +255,15 @@ export function parseTracking(stdout: string): Tracking {
   }
 }
 
+export function syncStatusOf(
+  branch: { readonly tracking: Tracking; readonly error?: string },
+  remotes: { readonly exitCode: number; readonly stdout: string; readonly stderr: string },
+): Tracking & { hasRemote: boolean } {
+  if (branch.error !== undefined) throw new Error(branch.error)
+  if (remotes.exitCode !== 0) throw new Error(remotes.stderr || `git remote failed (exit ${remotes.exitCode})`)
+  return { ...branch.tracking, hasRemote: remotes.stdout.trim().length > 0 }
+}
+
 /** Which side of the index a file's changes are on. */
 export interface StageState {
   readonly staged: boolean

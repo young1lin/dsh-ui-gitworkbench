@@ -174,6 +174,19 @@ it('updates the selected diff when the file counts stay the same and ignores unr
   expect(content('summary')).toContain('+1')
 })
 
+it('refreshes the retained Changes diff when the dock is on the file list', async () => {
+  const app = fixture(0, [main])
+  await app.start()
+  expect(content('workbench')).toContain('first_revision')
+  await click(document.querySelector<HTMLElement>(`#workbench button[aria-label="${en.dockBackFiles}"]`)!)
+  expect(document.querySelector('#workbench [data-dock-page]')?.getAttribute('data-dock-page')).toBe('files')
+  app.fetchFileSides.mockClear()
+  app.setText('second_revision')
+  await app.change([main.path])
+  expect(app.fetchFileSides).toHaveBeenCalledOnce()
+  expect(content('workbench')).toContain('second_revision')
+})
+
 it('refreshes after push and supersedes an older result', async () => {
   const app = fixture(6)
   await app.start()
@@ -341,17 +354,86 @@ it('shortens only the session header and copies the full names from their contex
   expect(copy).toHaveBeenLastCalledWith(heldBranch)
   expect(other.getAttribute('aria-selected')).toBe('false')
   expect(app.runGitOp).not.toHaveBeenCalled()
-  await click(source)
+})
+
+it('previews preset and custom name rules, then applies only valid changes to the session header', async () => {
+  const key = 'dsh-ui-gitworkbench:session-name-pattern'
+  await fixture().start()
+  const chip = document.querySelector<HTMLButtonElement>('#summary button')!
+  const source = document.querySelector<HTMLButtonElement>(`button[aria-label="${en.repositoryMenu}"]`)!
+  const original = localStorage.getItem(key)
+  const defaultLabel = `${branch.slice(0, 12)}…${branch.slice(-11)}`
   await openMenu(en.dockMore)
   const settings = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     .find(item => item.textContent === en.settings)!
   await click(settings)
-  const presets = document.querySelector('[data-gs-part="settings"]')!
-  await click(Array.from(presets.querySelectorAll('button')).find(button => button.textContent === en.sessionNameKeepEnd)!)
+  const popover = document.querySelector('[data-gs-part="settings"]')!
+  const form = popover.querySelector('form')!
+  const input = form.querySelector('input')!
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  const edit = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  expect(chip.textContent).toContain(defaultLabel)
+  expect(submit.textContent).toBe(en.sessionNameApplied)
+  expect(submit.disabled).toBe(true)
+
+  await click(buttonNamed(form, en.sessionNameKeepEnd))
+  expect(form.querySelector('code')?.textContent).toBe('…sample-long-branch-name')
+  expect(input.value).toBe('^(.{0}).{2,}(.{23})$')
+  expect(localStorage.getItem(key)).toBe(original)
+  expect(chip.textContent).toContain(defaultLabel)
+  expect(submit.textContent).toBe(en.sessionNameApply)
+  expect(submit.disabled).toBe(false)
+  await click(submit)
   expect(chip.textContent).toContain(`…${branch.slice(-23)}`)
+  expect(localStorage.getItem(key)).toBe(input.value)
+  expect(submit.textContent).toBe(en.sessionNameApplied)
+
+  await edit('^(.{0}).{2,}(.{0})$')
+  expect(input.getAttribute('aria-invalid')).toBe('true')
+  expect(submit.disabled).toBe(true)
+  const custom = '^(.{4}).{2,}(.{7})$'
+  await edit(custom)
+  expect(submit.disabled).toBe(false)
+  await click(submit)
+  expect(localStorage.getItem(key)).toBe(custom)
+  expect(chip.textContent).toContain(`${branch.slice(0, 4)}…${branch.slice(-7)}`)
   expect(source.textContent).toContain(branch)
-  expect(localStorage.getItem('dsh-ui-gitworkbench:session-name-pattern')).toBe('^(.{0}).{2,}(.{23})$')
-  await click(Array.from(presets.querySelectorAll('button')).find(button => button.textContent === en.sessionNameKeepBoth)!)
+
+  await click(buttonNamed(form, en.sessionNameKeepBoth))
+  await click(submit)
+})
+
+it('offers and persists the DeepSeek Harness palette with all three appearance modes', async () => {
+  const key = 'dsh-ui-gitworkbench:appearance'
+  const theme = () => document.querySelector('[data-gs-part="overlay"]')?.getAttribute('data-gs-theme')
+  document.body.setAttribute('data-ds-dark-theme', '')
+  try {
+    await fixture().start()
+    await openMenu(en.dockMore)
+    const entry = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find(item => item.textContent === en.settings)!
+    await click(entry)
+    const settings = document.querySelector('[data-gs-part="settings"]')!
+    await click(buttonNamed(settings, 'DeepSeek Harness'))
+    expect(theme()).toBe('dsh-dark')
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ mode: 'system', family: 'dsh' })
+
+    await click(buttonNamed(settings, en.modeLight))
+    expect(theme()).toBe('dsh-light')
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ mode: 'light', family: 'dsh' })
+
+    await click(buttonNamed(settings, en.modeDark))
+    expect(theme()).toBe('dsh-dark')
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ mode: 'dark', family: 'dsh' })
+    await click(buttonNamed(settings, en.modeSystem))
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ mode: 'system', family: 'dsh' })
+  } finally {
+    document.body.removeAttribute('data-ds-dark-theme')
+    localStorage.removeItem(key)
+  }
 })
 
 it('lets an occupied branch be copied while preventing checkout from the main worktree', async () => {

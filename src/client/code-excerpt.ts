@@ -2,7 +2,8 @@ import type { ReferenceRequest, ReferenceView } from '../reference-contract.ts'
 import type { Row } from './diff-model.ts'
 import type { SideRow } from './side-rows.ts'
 import { insertionPoint, referencePaths, resolvedReferenceView, type DraftActions, type ReferenceBridge } from './file-reference.ts'
-import { parseWorkbenchReference, serializeWorkbenchReference } from './workbench-reference.ts'
+import { parseWorkbenchReference, referenceLocationLabel, serializeWorkbenchReference } from './workbench-reference.ts'
+import type { Translate } from './git-workbench-types.ts'
 import type { Text } from '@codemirror/state'
 
 export interface CodeSelection {
@@ -32,15 +33,27 @@ export interface CodePoint { row: number; column: number; side: 'old' | 'new' | 
 export interface CodeCell { text: string; line: number; side: CodePoint['side']; oldLine?: number; newLine?: number; kind?: string }
 export type CodeSource = Pick<CodeExcerpt, 'blob' | 'diffSha' | 'layer' | 'unsaved' | 'diffLines'> & { side?: CodeExcerpt['side'] }
 
+export function diffSelectionRanges(rows: NonNullable<CodeExcerpt['diffLines']>): Pick<CodeExcerpt, 'oldRange' | 'newRange'> {
+  let oldStart = 0, oldEnd = 0, newStart = 0, newEnd = 0
+  for (const row of rows) {
+    if (row.old) { oldStart ||= row.old; oldEnd = row.old }
+    if (row.new) { newStart ||= row.new; newEnd = row.new }
+  }
+  return {
+    ...oldStart ? { oldRange: [oldStart, oldEnd - oldStart + 1] } : {},
+    ...newStart ? { newRange: [newStart, newEnd - newStart + 1] } : {},
+  }
+}
+
 /** A saved unified selection retains its original row coordinates when quoted again. */
-export function editorExcerpt(doc: Text, from: number, to: number, source: CodeSource = {}, offset = 0): CodeExcerpt {
+export function editorExcerpt(doc: Text, from: number, to: number, source: CodeSource = {}, offset = 0, lineBreak = '\n'): CodeExcerpt {
   const first = doc.lineAt(from), last = doc.lineAt(to)
   const mapped = source.diffLines?.slice(first.number - 1, last.number)
   const rows = mapped?.length ? mapped : undefined
-  return { ...source, kind: 'selection', side: source.side ?? 'new', text: doc.sliceString(from, to),
+  return { ...source, kind: 'selection', side: source.side ?? 'new', text: doc.sliceString(from, to, lineBreak),
     startLine: rows ? rows[0]!.new || rows[0]!.old : first.number + offset,
     endLine: rows ? rows.at(-1)!.new || rows.at(-1)!.old : last.number + offset,
-    startColumn: from - first.from + 1, endColumn: to - last.from + 1, ...rows ? { diffLines: rows } : {} }
+    startColumn: from - first.from + 1, endColumn: to - last.from + 1, ...rows ? { diffLines: rows, ...diffSelectionRanges(rows) } : {} }
 }
 
 /** Capture only the requested range; callers retain row models already built for painting. */
@@ -62,7 +75,7 @@ export function selectedExcerpt(cellAt: (row: number, side: CodePoint['side']) =
   const text = lines.join('\n')
   return text.length === 0 ? null : { kind: 'selection', side: from.side, text,
     startLine: first, endLine: last, startColumn: from.column + 1, endColumn: to.column + 1,
-    ...diffLines.length ? { diffLines } : {} }
+    ...diffLines.length ? { diffLines, ...diffSelectionRanges(diffLines) } : {} }
 }
 
 /** Reuse a block's bounds rather than scanning the complete diff on each render. */
@@ -122,15 +135,13 @@ export function excerptText(root: string, file: { path: string; previousPath?: s
 }
 
 /** A synchronous CAS retains draft chips and refuses stale session facades. */
-export function insertExcerpt(bridge: ReferenceBridge, sessionId: string, actions: DraftActions | undefined, text: string): 'inserted' | 'unavailable' | 'changed' {
+export function insertExcerpt(bridge: ReferenceBridge, sessionId: string, actions: DraftActions | undefined, text: string, t?: Translate): 'inserted' | 'unavailable' | 'changed' {
   const input = bridge.getInput(sessionId)
   if (typeof input?.insertReference !== 'function' || typeof actions?.captureInsertion !== 'function') return 'unavailable'
   const header = '\n```git-workbench\n'
   const reference = text.startsWith(header) ? parseWorkbenchReference(text.slice(header.length, text.lastIndexOf('\n```'))) : null
   if (!reference) return 'unavailable'
-  const location = reference.displayedSnapshot
-  const range = location?.startLine === undefined ? '' : `:${location.startLine}${location.endLine === undefined || location.endLine === location.startLine ? '' : `–${location.endLine}`}`
-  const label = reference.path.split('/').at(-1)! + range
+  const label = referenceLocationLabel(reference.path, reference.displayedSnapshot, t)
   const span = insertionPoint(actions.captureInsertion())
   if (bridge.getInput(sessionId) !== input || !input.insertReference({ source: 'git-workbench', ref: text,
     label, appearance: 'file', clipboardText: text }, span)) return 'changed'
@@ -140,7 +151,7 @@ export function insertExcerpt(bridge: ReferenceBridge, sessionId: string, action
 
 /** Resolve an abbreviated historical identity without recapturing a newer draft or code selection. */
 export async function prepareExcerptInsertion(bridge: ReferenceBridge, sessionId: string, worktreePath: string, request: ReferenceRequest,
-  excerpt: CodeExcerpt, actions: DraftActions | undefined, heading: string, signal: AbortSignal): Promise<
+  excerpt: CodeExcerpt, actions: DraftActions | undefined, heading: string, signal: AbortSignal, t?: Translate): Promise<
   { kind: 'ready'; insert(): ReturnType<typeof insertExcerpt> | 'aborted' } | { kind: 'unavailable' | 'aborted' }
 > {
   if (signal.aborted) return { kind: 'aborted' }
@@ -156,6 +167,6 @@ export async function prepareExcerptInsertion(bridge: ReferenceBridge, sessionId
     if (signal.aborted) return 'aborted'
     if (used || bridge.getInput(sessionId) !== input) return 'changed'
     used = true
-    return insertExcerpt(bridge, sessionId, { captureInsertion: () => span, insertText: actions.insertText }, text)
+    return insertExcerpt(bridge, sessionId, { captureInsertion: () => span, insertText: actions.insertText }, text, t)
   } }
 }

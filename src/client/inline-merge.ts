@@ -3,9 +3,10 @@ import { unifiedMergeView, getOriginalDoc, originalDocChangeEffect } from '@code
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { mergeDiff } from './merge-line-endings.ts'
 import { DIFF_CONTEXT_LINES } from '../diff-context.ts'
+import type { SavedPatchDiff } from './inline-diff.ts'
 
 /** The official merge extension owns alignment, folding and incremental updates. */
-export function inlineMerge(options: { original: () => string; label: (count: number) => string }): {
+export function inlineMerge(options: { original: () => string; savedDiff?: () => SavedPatchDiff | null | undefined; label: (count: number) => string }): {
   extension: Extension; collapse: (view: EditorView) => void
 } {
   const synchronize = (view: EditorView): void => {
@@ -29,7 +30,7 @@ export function inlineMerge(options: { original: () => string; label: (count: nu
   return { collapse: synchronize, extension: [
     unifiedMergeView({ original: Text.of(options.original().split('\n')), mergeControls: false,
       syntaxHighlightDeletions: false, gutter: true, collapseUnchanged: { margin: DIFF_CONTEXT_LINES, minSize: 8 },
-      diffConfig: { override: mergeDiff } }), basis,
+      diffConfig: { override: (a, b) => mergeDiff(a, b, options.savedDiff?.()) } }), basis,
     EditorState.phrases.of({ '$ unchanged lines': options.label(987654).replace('987654', '$') }),
   ] }
 }

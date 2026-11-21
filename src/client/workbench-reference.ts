@@ -1,13 +1,33 @@
 import type { UserTextRule } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ReferenceView, FileReference } from '../reference-contract.ts'
 import type { CodeExcerpt } from './code-excerpt.ts'
+import type { Translate } from './git-workbench-types.ts'
 import { referencePaths } from './file-reference.ts'
+import { en } from './locales.ts'
 
 export interface WorkbenchReference {
   version: 1; repository: string; path: string; absolutePath: string; view: ReferenceView; deleted: boolean
   previousPath?: string; file?: FileReference; displayedSnapshot?: Omit<CodeExcerpt, 'text'>; code?: string
 }
 export type WorkbenchLink = { reference: WorkbenchReference } | { legacyPath: string }
+
+export function referenceLocationLabel(path: string, snapshot: WorkbenchReference['displayedSnapshot'], t?: Translate): string {
+  const name = path.split(/[\\/]/).at(-1)!
+  if (!snapshot) return name
+  const range = (first: number, last: number): string => first === last ? String(first) : `${first}–${last}`
+  const side = (key: 'referenceOldRange' | 'referenceNewRange', lines: string): string =>
+    t?.(key, { range: lines }) ?? en[key].replace('{range}', lines)
+  if (snapshot.side === 'unified' && snapshot.oldRange?.[1] && snapshot.kind === 'selection') {
+    const [old, before] = snapshot.oldRange
+    const original = side('referenceOldRange', range(old, old + before - 1))
+    if (!snapshot.newRange?.[1]) return `${name} · ${original}`
+    const [next, after] = snapshot.newRange
+    return `${name} · ${original} · ${side('referenceNewRange', range(next, next + after - 1))}`
+  }
+  if (snapshot.startLine === undefined) return name
+  const lines = range(snapshot.startLine, snapshot.endLine ?? snapshot.startLine)
+  return snapshot.side === 'old' ? `${name} · ${side('referenceOldRange', lines)}` : `${name}:${lines}`
+}
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   interface UserTextDataMap { 'git-workbench': WorkbenchLink }
 }

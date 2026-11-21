@@ -50,13 +50,11 @@ export function sideCodeClass(row: SideRow, side: 'left' | 'right'): string {
   return `${side === 'left' ? css.sideCodeDel : css.sideCodeAdd} ${css.sideCellBlock}`
 }
 
-/** One text with every carriage return drawn as the CR glyph. No CR means
- * the text comes back untouched — the common line, on both sides, costs one
- * `includes`. The glyph spans are aria-hidden and unselectable, so copying a
- * line copies code, not markers. */
-export function renderWithCrMarks(text: string): ReactNode {
-  const parts = splitOnCr(text)
-  if (parts.length === 1) return text
+/** A standard CRLF terminator is shown in the toolbar. Embedded CR gets a quiet marker. */
+export function renderWithCrMarks(text: string, lineEnd: boolean): ReactNode {
+  const visible = lineEnd && text.endsWith(CR) ? text.slice(0, -1) : text
+  const parts = splitOnCr(visible)
+  if (parts.length === 1) return visible
   const out: ReactNode[] = [parts[0]!]
   for (let i = 1; i < parts.length; i += 1) {
     out.push(<span key={`cr${i}`} className={css.crMark} aria-hidden="true" data-quote-chars="1">{CR_GLYPH}</span>)
@@ -69,14 +67,7 @@ export function renderWithCrMarks(text: string): ReactNode {
  *  stable prop identity. */
 export const NO_RANGES: readonly (readonly [number, number])[] = []
 
-/** One cell's Shiki runs, or its plain text when no tokens exist; either way
- * each carriage return in the cell is drawn, so a line whose only change is
- * its ending shows the difference instead of two identical-looking cells.
- *
- * With find hits the runs are cut at the hit boundaries first, the way the
- * unified rows are: colour and CR marks survive, and only the pieces inside
- * a hit take the tint. A cell with no hits — every cell, until the reader
- * searches — never pays for the cut. */
+/** Paint Shiki runs and apply the search tint only to the matching pieces. */
 export function renderSideCode(
   cell: SideCell | null,
   tokens: readonly HighlightRun[] | undefined,
@@ -86,21 +77,22 @@ export function renderSideCode(
   if (cell === null) return ''
   if (hits.length > 0) {
     const base = overlayRanges(tokens !== undefined && tokens.length > 0 ? tokens : [{ text: cell.text }], [])
-    return overlayHits(base, hits, currentCol).map((tok, i) => (
+    const painted = overlayHits(base, hits, currentCol)
+    return painted.map((tok, i) => (
       <span
         key={i}
         className={tok.hit === 2 ? css.findHitCurrent : tok.hit === 1 ? css.findHit : undefined}
         style={tok.color === undefined && !tok.italic ? undefined : { color: tok.color, fontStyle: tok.italic ? 'italic' : undefined }}
-      >{renderWithCrMarks(tok.text)}</span>
+      >{renderWithCrMarks(tok.text, i === painted.length - 1)}</span>
     ))
   }
-  if (tokens === undefined || tokens.length === 0) return renderWithCrMarks(cell.text)
-  if (tokens.length === 1 && tokens[0]!.color === undefined && !tokens[0]!.italic) return renderWithCrMarks(cell.text)
+  if (tokens === undefined || tokens.length === 0) return renderWithCrMarks(cell.text, true)
+  if (tokens.length === 1 && tokens[0]!.color === undefined && !tokens[0]!.italic) return renderWithCrMarks(cell.text, true)
   return tokens.map((tok, i) => (
     <span
       key={i}
       style={tok.color === undefined && !tok.italic ? undefined : { color: tok.color, fontStyle: tok.italic ? 'italic' : undefined }}
-    >{renderWithCrMarks(tok.text)}</span>
+    >{renderWithCrMarks(tok.text, i === tokens.length - 1)}</span>
   ))
 }
 
@@ -202,14 +194,9 @@ export function renderUnifiedCode(
     ? overlayRanges([{ text: row.text }], [])
     : overlayRanges(tokens.length > 0 ? tokens : [{ text: row.text }], row.ranges ?? [])
   const painted = overlayHits(base, hits, currentCol)
-  // The trailing-CR marker rides AFTER everything painted: word ranges are
-  // char offsets into the row text, so a mid-line glyph would shift them.
-  // Mid-line CRs (a CR-only file) stay invisible here; the side pane draws those.
-  const crTail = row.kind !== 'hunk' && row.text.endsWith(CR)
-    ? <span className={css.crMark} aria-hidden="true" data-quote-chars="1">{CR_GLYPH}</span>
-    : null
+  const lineEnd = row.kind !== 'hunk' && !row.noNewline
   if (painted.length === 1 && painted[0]!.color === undefined && !painted[0]!.mark && painted[0]!.hit === 0) {
-    return crTail === null ? row.text : <>{row.text}{crTail}</>
+    return renderWithCrMarks(row.text, lineEnd)
   }
   return (<>
     {painted.map((tok, i) => (
@@ -217,9 +204,8 @@ export function renderUnifiedCode(
         key={i}
         className={tokClass(row.kind, tok)}
         style={tok.color === undefined && !tok.italic ? undefined : { color: tok.color, fontStyle: tok.italic ? 'italic' : undefined }}
-      >{tok.text}</span>
+      >{renderWithCrMarks(tok.text, lineEnd && i === painted.length - 1)}</span>
     ))}
-    {crTail}
   </>)
 }
 

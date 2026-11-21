@@ -90,8 +90,8 @@
 }
 .referenceChip > svg { flex: none; }
 .referenceChip > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.referenceChip:hover { text-decoration: underline; }
+.referenceChip:not(:disabled):hover { text-decoration: underline; }
 .referenceChip:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.referenceChip:disabled { cursor: default; }
+.referenceChip:disabled { cursor: default; color: inherit; background: transparent; }
 .referenceChipKind { flex: none; font-size: var(--gs-t-meta, 11px); opacity: 0.7; }
 .referenceInlineError { display: block; color: var(--dsw-alias-label-secondary); font-size: var(--gs-t-dense, 12px); }

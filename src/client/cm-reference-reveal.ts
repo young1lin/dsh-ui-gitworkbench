@@ -10,11 +10,11 @@ function select(view: EditorView, range: SourceRange): void {
 
 /** Reuse the retained editor and its undo history; only selection and scrolling change. */
 export function revealEditorReference(view: EditorView, target: WorkbenchReference, inline: boolean,
-  removed: ReadonlyMap<EditorView, number>, lineOffset = 0): boolean {
+  removed: ReadonlyMap<EditorView, number>, lineOffset = 0, lineBreak = '\n'): boolean {
   if (target.code === undefined && !target.deleted && target.view.kind === 'working' && target.file?.kind === 'file') return true
-  const next = savedSelectionRange(view.state.doc, target, 'new', lineOffset)
+  const next = savedSelectionRange(view.state.doc, target, 'new', lineOffset, lineBreak)
   const original = inline && getChunks(view.state) ? getOriginalDoc(view.state) : null
-  const hunk = original ? savedHunkRanges(original, view.state.doc, target) : null
+  const hunk = original ? savedHunkRanges(original, view.state.doc, target, lineBreak) : null
   const current = next ?? (hunk?.new.from !== hunk?.new.to ? hunk?.new : null)
   const generation = (requests.get(view) ?? 0) + 1
   if (current) { requests.set(view, generation); select(view, current); return true }

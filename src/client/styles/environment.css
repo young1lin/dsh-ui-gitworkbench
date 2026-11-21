@@ -1,9 +1,8 @@
 /* Change inspector.
  *
  * The session-header card lives in dsh chrome and keeps dsh's own --dsw-* tokens,
- * so it is themed by the app and needs nothing here. The DRAWER paints its own
- * surface — a diff needs an add/delete/word-level/syntax palette dsh does not
- * define — so it carries a self-contained palette instead.
+ * so it is themed by the app. The drawer uses its own palette contract.
+ * DeepSeek Harness maps host UI, file diff, and Shiki colors to that contract.
  *
  * Every drawer colour resolves through a --gs-* token. The palettes below are the
  * only place a literal colour appears; each theme sets the same token names, so a

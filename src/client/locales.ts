@@ -23,10 +23,12 @@ export type WorkbenchKey =
   | 'annotations' | 'annotationWrite' | 'annotationCount' | 'annotationAddDraft' | 'annotationEdit' | 'annotationRemove'
   | 'annotationPlaceholder' | 'annotationDraftHint' | 'annotationSave' | 'annotationFinish' | 'annotationCapacity'
   | 'annotationOld' | 'annotationNew' | 'annotationDiff' | 'annotationDeleted' | 'annotationUnsaved'
+  | 'referenceOldRange' | 'referenceNewRange'
   | 'workbenchTitle' | 'codeAddSelection' | 'codeAddHunk' | 'codeAddHint' | 'codeReferenceHeading' | 'codeAdded' | 'codeCopy'
   | 'unchangedLines' | 'inlineDiff' | 'splitDiff' | 'showFileList' | 'hideFileList'
   | 'dockMore' | 'dockShowCommits' | 'dockResumeCode' | 'dockBackFiles' | 'dockPreviousFile' | 'dockNextFile'
-  | 'changeActions' | 'crlfReadOnlyShort' | 'encodingReadOnlyShort' | 'readOnlyDetails'
+  | 'changeActions' | 'readOnlyShort' | 'encodingReadOnlyShort' | 'readOnlyDetails'
+  | 'lineEndingMixed' | 'lineEndingChange' | 'diffLineEndingChange' | 'mixedEndingNotice' | 'crEndingNotice'
   | 'editorActions' | 'currentFile' | 'currentSource' | 'repositoryMenu' | 'chooseWorktree' | 'appearance'
   | 'nameCopyActions' | 'copyBranchName' | 'copyWorktreeName' | 'copyWorktreePath'
   | 'finalNewlineAdded' | 'finalNewlineRemoved'
@@ -42,7 +44,7 @@ export type WorkbenchKey =
   | 'tabsLabel' | 'tabChanges' | 'tabHistory' | 'tabCompare' | 'tabFiles'
   // the Files tab: browse the repository, read a file, blame it, edit it
   | 'fileSearchPlaceholder' | 'filesTruncated' | 'filesEmpty' | 'filesNoMatch' | 'filesPick' | 'filesIgnored' | 'filesIgnoredCut' | 'filesIgnoredFailed'
-  | 'filesUnsavedAsk' | 'filesDiscardOpen' | 'filesMore' | 'filesVanished' | 'fileReadOnlyCrlf' | 'fileReadOnlyEncoding'
+  | 'filesUnsavedAsk' | 'filesDiscardOpen' | 'filesMore' | 'filesVanished' | 'fileReadOnlyEncoding'
   | 'blameWhileEditing' | 'blameLine' | 'blamePick' | 'blameInHistory'
   | 'imageBroken' | 'imageFit' | 'imageActual' | 'imageTooLarge' | 'imageSource' | 'imagePreview'
   | 'prevChange' | 'nextChange' | 'prevChangeHint' | 'nextChangeHint' | 'changeCount' | 'changePosition'
@@ -62,7 +64,7 @@ export type WorkbenchKey =
   | 'refSearch' | 'refNone' | 'refCount' | 'refTruncated' | 'refWorktrees' | 'refBranches' | 'historyRefLabel'
   | 'switchBranch' | 'switchLocal' | 'switchRemote' | 'switchCurrent' | 'switchHeldAt'
   | 'settings' | 'themeMode' | 'themePalette' | 'themeScope' | 'themeBackground' | 'themeCss'
-  | 'sessionNamePattern' | 'sessionNamePatternHint' | 'sessionNamePatternInvalid' | 'sessionNameApply'
+  | 'sessionNamePattern' | 'sessionNamePatternHint' | 'sessionNamePatternInvalid' | 'sessionNameApply' | 'sessionNameApplied'
   | 'sessionNameKeepStart' | 'sessionNameKeepBoth' | 'sessionNameKeepEnd'
   | 'modeSystem' | 'modeLight' | 'modeDark'
   | 'scopeProject' | 'scopeGlobal' | 'scopeGlobalHint' | 'scopeNoRepo'
@@ -81,16 +83,20 @@ export type WorkbenchKey =
   | 'commit' | 'amend' | 'commitPlaceholder' | 'commitNeedMessage' | 'commitLead'
   | 'op.ok.stage' | 'op.ok.unstage' | 'op.ok.commit' | 'op.ok.fetch' | 'op.ok.pull' | 'op.ok.push'
   | 'op.ok.discardFile' | 'op.ok.applyBlocks' | 'op.ok.switchBranch'
+  | 'op.ok.discardFolder'
+  | 'discardFolderAction' | 'discardFolderBody' | 'discardFolderDeleteWarning' | 'discardFolderFiles'
+  | 'discardFolderDeleteFile' | 'discardFolderRestoreFile' | 'discardFolderRenameFile' | 'discardFolderDirty' | 'discardFolderRestart'
   | 'discardAction' | 'discardTitle' | 'discardConfirm' | 'discardCancel'
   | 'discardBodyRestore' | 'discardBodyDelete' | 'discardBodyUnrename'
   // side-by-side block actions: the three buttons and the roll-back confirmation's wording
   | 'blockStage' | 'blockDiscard' | 'blockUnstage' | 'fileUnstage' | 'blockActionsDirty' | 'blockDiscardBody' | 'blockDiscardBodyDelete'
   // side-by-side editing: arm the editor, save, revert, the stale/conflict
-  // banner, the CRLF refusal notice, and the unsaved-changes prompt that
+  // banner, the encoding notice, and the unsaved-changes prompt that
   // guards every gesture dropping the buffer (tab, file, close)
-  | 'editFile' | 'fileSave' | 'fileRevert' | 'editingNotice' | 'crlfNotice' | 'encodingNotice' | 'phantomNotice'
+  | 'editFile' | 'fileSave' | 'fileRevert' | 'editingNotice' | 'encodingNotice' | 'phantomNotice'
   // blame gutter on the working-tree column
   | 'blameToggle' | 'blameHint' | 'blameUncommitted' | 'blameFailed' | 'blameTruncated'
+  | 'blameLoading' | 'compareBlameFailed' | 'compareBlameHostOutdated' | 'compareBlameEmpty'
   | 'saveFailed' | 'saveUnavailable' | 'saveRetry' | 'commitStatsFailed'
   | 'retryRead' | 'compareFailed' | 'fileDiffFailed'
   | 'worktreeUnavailable' | 'worktreeMissing' | 'worktreeMissingInherited' | 'worktreeRecoveryFailed' | 'worktreeClearMissing'
@@ -115,10 +121,12 @@ export const zh: Record<WorkbenchKey, string> = {
   annotationPlaceholder: '说明这段代码需要关注或调整的地方…',
   annotationDraftHint: '保留原草稿，不自动发送',
   annotationSave: '保存批注',
-  annotationFinish: '请先保存或取消正在编写的批注。',
+  annotationFinish: '请先将正在编写的批注加入草稿、保存或取消。',
   annotationCapacity: '批注暂存空间已满，请先将已有批注加入草稿或移除。',
   annotationOld: '旧版 / 删除侧',
   annotationNew: '新版',
+  referenceOldRange: '旧版 {range}',
+  referenceNewRange: '新版 {range}',
   annotationDiff: '差异',
   annotationDeleted: '已删除文件',
   annotationUnsaved: '未保存代码',
@@ -151,9 +159,14 @@ export const zh: Record<WorkbenchKey, string> = {
   referencePreview: '工作台引用',
   referenceBack: '返回 Git 工作台',
   referenceFileContext: '文件引用 · 工作树展示当前内容，历史与比较展示引用中的版本。',
-  referenceFrozenCode: '无法在当前视图准确定位 · 显示引用时的只读快照',
+  referenceFrozenCode: '引用时保存的只读快照',
   referenceContentUnavailable: '无法读取此引用的内容。路径或 Git 对象可能已不存在，未切换到其他文件或版本。',
-  crlfReadOnlyShort: 'CRLF · 只读',
+  readOnlyShort: '只读',
+  lineEndingMixed: '混合行尾',
+  lineEndingChange: '行尾 {from} → {to}',
+  diffLineEndingChange: '差异中的行尾 {from} → {to}',
+  mixedEndingNotice: '此文件混用了多种行尾格式，编辑器以只读方式打开。',
+  crEndingNotice: '此文件使用旧式 CR 行尾，编辑器以只读方式打开。',
   encodingReadOnlyShort: '编码不受支持 · 只读',
   readOnlyDetails: '悬停查看原因',
   finalNewlineAdded: '已添加文件末尾换行',
@@ -204,7 +217,6 @@ export const zh: Record<WorkbenchKey, string> = {
   filesDiscardOpen: '丢弃并打开',
   // Read-only rather than withheld: in this view READING the file is the
   // point, and only saving it back would rewrite bytes nobody touched.
-  fileReadOnlyCrlf: '这个文件的行尾是 CRLF，只能查看不能编辑（编辑器会把行尾统一成 LF，保存时整份文件都会被改写）；建议把行尾统一成 LF。',
   fileReadOnlyEncoding: '这个文件不是 UTF-8 编码，只能查看不能编辑：页面上的文字是一次有损解码，保存回去会改写每一个非 ASCII 字节。',
   blameLine: '第 {line} 行',
   blameInHistory: '他在本文件的提交',
@@ -237,9 +249,10 @@ export const zh: Record<WorkbenchKey, string> = {
   themeMode: '明暗',
   themePalette: '配色',
   sessionNamePattern: '会话头部分支与工作树省略规则',
-  sessionNamePatternHint: '正则格式 ^(.{12}).{2,}(.{11})$。修改两端的保留字数，中间替换为 …，一端填 0 即省略该端。',
+  sessionNamePatternHint: '选择预设，或修改 ^(.{12}).{2,}(.{11})$ 中两端保留的字数，再应用规则。一端填 0 即省略该端。',
   sessionNamePatternInvalid: '请输入类似 ^(.{12}).{2,}(.{11})$ 的正则。两端的字数至少有一个大于 0。',
   sessionNameApply: '应用规则',
+  sessionNameApplied: '已应用',
   sessionNameKeepStart: '保留开头',
   sessionNameKeepBoth: '保留两端',
   sessionNameKeepEnd: '保留结尾',
@@ -376,12 +389,22 @@ export const zh: Record<WorkbenchKey, string> = {
   'op.ok.pull': '拉取完成',
   'op.ok.push': '推送成功',
   'op.ok.discardFile': '已撤回',
+  'op.ok.discardFolder': '已撤回文件夹中的改动',
   'op.ok.applyBlocks': '已应用',
   'op.ok.switchBranch': '已切换分支',
   // The row action, and the dialog it opens. IDEA calls this Rollback and
   // means "take the file back to its committed state" — not "undo my last
   // edit", which is the editor's job and a different promise.
   discardAction: '撤回改动',
+  discardFolderAction: '撤回文件夹改动',
+  discardFolderBody: '撤回 {path} 下 {count} 个文件的改动。此操作会更新暂存区和工作区。',
+  discardFolderDeleteWarning: '其中 {count} 个新文件将被删除，Git 无法找回。',
+  discardFolderFiles: '受影响的文件',
+  discardFolderDeleteFile: '删除',
+  discardFolderRestoreFile: '还原',
+  discardFolderRenameFile: '撤销改名',
+  discardFolderDirty: '文件夹内有未保存的编辑。请先保存或放弃编辑。',
+  discardFolderRestart: '重启 DSH Web 并刷新页面后可使用文件夹撤回。',
   discardTitle: '撤回改动？',
   discardConfirm: '撤回',
   discardCancel: '取消',
@@ -409,14 +432,15 @@ export const zh: Record<WorkbenchKey, string> = {
   fileSave: '保存（Ctrl/Cmd+S）',
   fileRevert: '放弃修改',
   editingNotice: '正在编辑且未保存：保存前区块操作不可用；切走前（换页签、选其他文件、关闭抽屉）会先确认。',
-  // Why the edit affordance is withheld on a CRLF file: the editor control
-  // itself rewrites \r\n to \n, so any save would change every line ending.
   blameToggle: 'Blame',
   blameHint: '显示每一行最后是被谁、在哪个提交里改的',
   blameUncommitted: '尚未提交',
   blameFailed: '这个文件没有可追溯的历史（可能是未跟踪的新文件）。',
   blameTruncated: '文件过长，追溯信息只显示了前面一部分。',
-  crlfNotice: '这个文件的行尾是 CRLF，暂不支持在线编辑（编辑框会把行尾统一成 LF，保存时整份文件都会被改写）；建议把行尾统一成 LF。差异里的回车已用 ␍ 标出；查看和按块暂存/撤回不受影响。',
+  blameLoading: '正在读取当前行的提交信息…',
+  compareBlameFailed: '部分行的提交信息无法读取。',
+  compareBlameHostOutdated: '当前 DSH Web 尚未加载新版插件的 Blame 接口。重启 DSH Web 后刷新页面。',
+  compareBlameEmpty: '当前行没有可显示的提交信息。',
   encodingNotice: '这个文件不是 UTF-8 编码（可能是 GBK、Shift JIS 之类），暂不支持在线编辑：页面上看到的文字是一次有损解码，保存回去会把文件里每一个非 ASCII 字节都改写掉，包括你没动过的行。查看和按块暂存/撤回不受影响。',
   phantomNotice: 'git 把这个文件列为已修改，但行尾归一化（CRLF / autocrlf / eol 属性）之后没有内容差异——这是 Windows 检出常见的「永远已修改」幻影，不是显示故障。统一行尾（建议把行尾统一成 LF）或让 git 重新比对后，这一条目就会消失。',
   saveFailed: '保存失败',
@@ -470,10 +494,12 @@ export const en: Record<WorkbenchKey, string> = {
   annotationPlaceholder: 'Describe what needs attention or a change in this code…',
   annotationDraftHint: 'Keep the draft, without sending',
   annotationSave: 'Save annotation',
-  annotationFinish: 'Save or cancel the annotation you are writing first.',
+  annotationFinish: 'Add the current annotation to the draft, save it, or cancel it first.',
   annotationCapacity: 'Annotation storage is full. Add existing notes to the draft or remove them first.',
   annotationOld: 'Original / deleted side',
   annotationNew: 'Modified side',
+  referenceOldRange: 'Old {range}',
+  referenceNewRange: 'New {range}',
   annotationDiff: 'Diff',
   annotationDeleted: 'Deleted file',
   annotationUnsaved: 'Unsaved code',
@@ -506,9 +532,14 @@ export const en: Record<WorkbenchKey, string> = {
   referencePreview: 'Workbench reference',
   referenceBack: 'Return to Git workbench',
   referenceFileContext: 'File reference · Working trees show current content; history and comparisons use the referenced revisions.',
-  referenceFrozenCode: 'Exact location unavailable in the current view · Saved snapshot (read-only)',
+  referenceFrozenCode: 'Read-only snapshot captured with this reference',
   referenceContentUnavailable: 'This reference is unavailable. Its path or Git object may no longer exist. No other file or revision was opened.',
-  crlfReadOnlyShort: 'CRLF · Read-only',
+  readOnlyShort: 'Read-only',
+  lineEndingMixed: 'Mixed line endings',
+  lineEndingChange: 'Line endings {from} → {to}',
+  diffLineEndingChange: 'Line endings in diff {from} → {to}',
+  mixedEndingNotice: 'This file uses multiple line-ending formats and opens read-only.',
+  crEndingNotice: 'This file uses legacy CR line endings and opens read-only.',
   encodingReadOnlyShort: 'Unsupported encoding · Read-only',
   readOnlyDetails: 'Hover for details',
   finalNewlineAdded: 'Final newline added',
@@ -557,7 +588,6 @@ export const en: Record<WorkbenchKey, string> = {
   filesVanished: '{path} is not in the repository any more — deleted, renamed, or on a branch that no longer has it.',
   filesUnsavedAsk: 'You have unsaved edits; opening another file discards them.',
   filesDiscardOpen: 'Discard and open',
-  fileReadOnlyCrlf: 'This file uses CRLF line endings, so it opens read-only (the editor normalises them to LF, and a save would rewrite every line); normalising the endings to LF is recommended.',
   fileReadOnlyEncoding: 'This file is not UTF-8, so it opens read-only: the text shown is a lossy decode, and saving it back would rewrite every non-ASCII byte.',
   blameLine: 'Line {line}',
   blameInHistory: 'Their commits on this file',
@@ -590,9 +620,10 @@ export const en: Record<WorkbenchKey, string> = {
   themeMode: 'Mode',
   themePalette: 'Palette',
   sessionNamePattern: 'Session header name shortening',
-  sessionNamePatternHint: 'Change the two character counts in ^(.{12}).{2,}(.{11})$. An ellipsis marks the omission. Use 0 to omit one end.',
+  sessionNamePatternHint: 'Choose a preset or edit the two counts in ^(.{12}).{2,}(.{11})$, then apply. Use 0 to omit one end.',
   sessionNamePatternInvalid: 'Use a pattern such as ^(.{12}).{2,}(.{11})$ with a positive count on at least one end.',
   sessionNameApply: 'Apply pattern',
+  sessionNameApplied: 'Applied',
   sessionNameKeepStart: 'Keep start',
   sessionNameKeepBoth: 'Keep both ends',
   sessionNameKeepEnd: 'Keep end',
@@ -719,9 +750,19 @@ export const en: Record<WorkbenchKey, string> = {
   'op.ok.pull': 'Pulled',
   'op.ok.push': 'Pushed',
   'op.ok.discardFile': 'Rolled back',
+  'op.ok.discardFolder': 'Rolled back folder changes',
   'op.ok.applyBlocks': 'Applied',
   'op.ok.switchBranch': 'Switched branch',
   discardAction: 'Roll back changes',
+  discardFolderAction: 'Roll back folder changes',
+  discardFolderBody: 'Roll back changes in {count} files under {path}. This updates the index and working tree.',
+  discardFolderDeleteWarning: '{count} new files will be deleted. Git cannot recover them.',
+  discardFolderFiles: 'Affected files',
+  discardFolderDeleteFile: 'Delete',
+  discardFolderRestoreFile: 'Restore',
+  discardFolderRenameFile: 'Undo rename',
+  discardFolderDirty: 'This folder has unsaved edits. Save or discard them first.',
+  discardFolderRestart: 'Restart DSH Web and refresh the page to enable folder rollback.',
   discardTitle: 'Roll back changes?',
   discardConfirm: 'Roll back',
   discardCancel: 'Cancel',
@@ -747,14 +788,15 @@ export const en: Record<WorkbenchKey, string> = {
   fileSave: 'Save (Ctrl/Cmd+S)',
   fileRevert: 'Discard edits',
   editingNotice: 'Editing with unsaved changes: block actions wait until the file is saved, and leaving first — another tab, another file, closing the drawer — asks.',
-  // Why the edit affordance is withheld on a CRLF file: the editor control
-  // itself rewrites \r\n to \n, so any save would change every line ending.
   blameToggle: 'Blame',
   blameHint: 'Show which commit last changed each line',
   blameUncommitted: 'Not committed yet',
   blameFailed: 'This file has no history to blame (it may be a new, untracked file).',
   blameTruncated: 'The file is long, so blame is shown for the first part only.',
-  crlfNotice: 'This file has CRLF line endings, which the editor does not support yet (the edit box would turn every ending into LF, so a save rewrites the whole file); normalising the endings to LF is recommended. Carriage returns are marked ␍ in the diff; viewing and block staging/rolling back still work.',
+  blameLoading: 'Loading commits for visible lines…',
+  compareBlameFailed: 'Some commits could not be loaded.',
+  compareBlameHostOutdated: 'DSH Web has yet to load the updated Blame endpoint. Restart DSH Web and refresh this page.',
+  compareBlameEmpty: 'No commit information is available for the current lines.',
   encodingNotice: 'This file is not UTF-8 (GBK, Shift JIS or similar), so the editor is unavailable: the text shown is a lossy decode of it, and saving that back would rewrite every non-ASCII byte in the file, including lines you never touched. Viewing and block staging/rolling back still work.',
   phantomNotice: 'git lists this file as modified, but after line-ending normalisation (CRLF / autocrlf / eol attributes) there is no content difference — the classic "modified forever" phantom of a Windows checkout, not a broken view. Once the endings agree (normalising the endings to LF is recommended) the entry disappears.',
   saveFailed: 'Save failed',

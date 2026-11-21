@@ -70,16 +70,17 @@ import {
   NETWORK_GRACE_MS, NON_INTERACTIVE_ENV, capBranches, capStderr, classifyFailure,
   commitArgv, countBufferLines, decodesAsUtf8, fetchArgv, isBinaryPrefix, isNoMergeBaseError,
   isSafePathArg, parseNameStatus, parseNumstat, parseStatus, parseTracking,
-  pullArgv, pushArgv, pushRemote, remoteOnlyBranches, stageArgv, stageStateOf, switchArgv, unstageArgv,
+  pullArgv, pushArgv, pushRemote, remoteOnlyBranches, stageArgv, stageStateOf, switchArgv, syncStatusOf, unstageArgv,
   type GitFile, type GitFileStatus, type MutableGitFile,
   type OpFailure, type PullMode, type Tracking,
 } from './git-ops.js'
 import {
-  isSafeRelativePath, planFromStatus,
+  isSafeFsRelativePath, isSafeRelativePath, planFromStatus,
   type DiscardEffect, type DiscardPlan,
 } from './discard-ops.js'
+import { previewFolderDiscard, runFolderDiscard, type FolderDiscardAnswer } from './discard-folder.js'
 import { shapeDirChildren, type DirChild } from './dir-listing.js'
-import { parseBlame, type BlameLine } from './blame.js'
+import { parseBlame, parseLocatedBlame, revisionBlameArgs, type BlameLine, type LocatedBlameLine, type RevisionBlameRequest } from './blame.js'
 import { exitCodeOf } from './exit-code.js'
 import { runtimeDeadline, type TimerIo } from './git-deadline.js'
 import { removePathInside } from './fs-remove.js'
@@ -851,7 +852,7 @@ export class GitWorkbenchService extends TypertRemoteService {
 
   /** Blob sha of the working-tree file, '' when git cannot hash it. */
   private async worktreeBlobSha(root: string, path: string, signal: AbortSignal): Promise<string> {
-    const hashed = await this.git(root, ['hash-object', '--', path], signal)
+    const hashed = await this.git(root, ['hash-object', '--no-filters', '--', path], signal)
     return hashed.exitCode === 0 ? hashed.stdout.trim() : ''
   }
 
@@ -940,7 +941,7 @@ export class GitWorkbenchService extends TypertRemoteService {
    *
    * @param worktreePath - directory the session opened; git runs at its repository root.
    * @param path - repository-relative path, as the drawer lists it.
-   * @param text - the editor buffer, verbatim; written as bytes (LF as given).
+   * @param text - the editor buffer with its original line ending restored.
    * @param expectedSha - the `targetSha` the buffer was opened with ('' when
    *                     the file did not exist then), or the sha a successful
    *                     save last returned.
@@ -1019,6 +1020,17 @@ export class GitWorkbenchService extends TypertRemoteService {
     // is a payload nobody reads to the end of.
     if (all.length > SIDE_LINE_CAP) return { lines: all.slice(0, SIDE_LINE_CAP), truncated: true }
     return { lines: all, truncated: false }
+  }
+
+  /** Read a bounded set of lines from an immutable comparison side. */
+  @Remote('revisionBlame')
+  async revisionBlame(worktreePath: string, request: RevisionBlameRequest, signal: AbortSignal): Promise<LocatedBlameLine[] | null> {
+    if (!request || !isSafeFsRelativePath(request.path)) return null
+    const args = revisionBlameArgs(request)
+    if (args === null) return null
+    const root = await this.rootedDirOf(worktreePath, signal)
+    const run = await this.git(root, args, signal)
+    return run.exitCode === 0 ? parseLocatedBlame(run.stdout) : null
   }
 
   /**
@@ -1849,18 +1861,23 @@ export class GitWorkbenchService extends TypertRemoteService {
   async syncStatus(worktreePath: string, signal: AbortSignal): Promise<Tracking & { hasRemote: boolean }> {
     const root = await this.rootedDirOf(worktreePath, signal)
     return this.syncReads.get(root, () => this.changes.version(root, true), false, signal, async lifetime => {
-      const [{ tracking }, remotes] = await Promise.all([
+      const [branch, remotes] = await Promise.all([
         this.readTracking(root, lifetime),
         this.git(root, ['remote'], lifetime),
       ])
-      return { ...tracking, hasRemote: remotes.stdout.trim().length > 0 }
+      lifetime.throwIfAborted()
+      return syncStatusOf(branch, remotes)
     })
   }
 
-  private async readTracking(root: string, signal: AbortSignal): Promise<{ tracking: Tracking; localBranch: boolean }> {
+  private async readTracking(root: string, signal: AbortSignal): Promise<{ tracking: Tracking; localBranch: boolean; error?: string }> {
     const head = await this.git(root, ['symbolic-ref', '-q', 'HEAD'], signal)
     if (head.exitCode !== 0) {
-      return { tracking: parseTracking(head.exitCode === 1 ? '## HEAD (no branch)' : ''), localBranch: false }
+      const detached = head.exitCode === 1 && head.stderr === ''
+      return {
+        tracking: parseTracking(detached ? '## HEAD (no branch)' : ''), localBranch: false,
+        ...detached ? {} : { error: head.stderr || `git symbolic-ref failed (exit ${head.exitCode})` },
+      }
     }
     const ref = head.stdout.trim()
     const result = await this.git(root, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ref], signal)
@@ -1870,7 +1887,10 @@ export class GitWorkbenchService extends TypertRemoteService {
     const [, upstream, counts] = row?.split('\0') ?? []
     const name = ref.replace(/^refs\/heads\//, '')
     const suffix = upstream ? `...${upstream}${counts ? ` ${counts}` : ''}` : ''
-    return { tracking: parseTracking(`## ${name}${suffix}`), localBranch: result.exitCode === 0 && ref.startsWith('refs/heads/') }
+    return {
+      tracking: parseTracking(`## ${name}${suffix}`), localBranch: result.exitCode === 0 && ref.startsWith('refs/heads/'),
+      ...result.exitCode === 0 ? {} : { error: result.stderr || `git for-each-ref failed (exit ${result.exitCode})` },
+    }
   }
 
   /**
@@ -1941,12 +1961,7 @@ export class GitWorkbenchService extends TypertRemoteService {
   }
 
   /**
-   * Take one file back to its committed state — IntelliJ's Rollback.
-   *
-   * One path per call, never a list. Discarding is the only thing the drawer
-   * does that cannot be undone, and a batch entry point is the shape that
-   * turns one mistaken click into a lost afternoon; a caller that wants two
-   * files asks twice, and gets asked twice.
+   * Take one file back to its committed state.
    *
    * The plan is re-derived here from a fresh `git status`, so a client that
    * mislabels a tracked file as untracked cannot talk the host into deleting
@@ -2022,6 +2037,38 @@ export class GitWorkbenchService extends TypertRemoteService {
       throw new Error((status.stderr || status.stdout).trim().slice(-1000) || 'git status failed')
     }
     return planFromStatus(status.stdout, path)
+  }
+
+  /** Preview the individual file effects under a folder. */
+  @Remote('discardFolderPlan')
+  async discardFolderPlan(worktreePath: string, folder: string, signal: AbortSignal): Promise<FolderDiscardAnswer> {
+    try {
+      const root = await this.rootedDirOf(worktreePath, signal)
+      return await previewFolderDiscard(root, folder, argv => this.git(root, argv, signal), signal)
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  private readonly folderDiscards = new Set<string>()
+
+  /** Apply a previously previewed folder plan, checking it before any writes. */
+  @Remote('discardFolder')
+  async discardFolder(worktreePath: string, folder: string, token: string, signal: AbortSignal): Promise<GitOpResult> {
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return { ok: false, failure: 'invalid', error: 'Expected a folder roll back preview' }
+    try {
+      const root = await this.rootedDirOf(worktreePath, signal)
+      if (this.folderDiscards.has(root)) return { ok: false, failure: 'unknown', error: 'A folder rollback is already running' }
+      this.folderDiscards.add(root)
+      try {
+        await runFolderDiscard(root, folder, token, (argv, indexFile) => this.git(root, argv, signal, undefined, undefined, indexFile), signal)
+        return { ok: true }
+      } finally {
+        this.folderDiscards.delete(root)
+      }
+    } catch (error) {
+      return { ok: false, failure: 'unknown', error: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   /**
@@ -2256,7 +2303,7 @@ export class GitWorkbenchService extends TypertRemoteService {
    * @param graceMs - override for network operations, which wait on a remote
    *                  rather than on the disk.
    */
-  private async git(cwd: string, argv: readonly string[], signal: AbortSignal, graceMs = 30_000, runtimeMs: number = GIT_RUNTIME_MS): Promise<GitResult> {
+  private async git(cwd: string, argv: readonly string[], signal: AbortSignal, graceMs = 30_000, runtimeMs: number = GIT_RUNTIME_MS, indexFile?: string): Promise<GitResult> {
     // Compose the caller's abort with the runtime deadline: the subprocess
     // layer reacts to aborts but owns no deadline of its own, so without this
     // a wedged read ran until the browser disconnected. Whichever fires
@@ -2274,7 +2321,7 @@ export class GitWorkbenchService extends TypertRemoteService {
         stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
         graceMs,
         signal: deadline.signal,
-        env: { ...NON_INTERACTIVE_ENV },
+        env: { ...NON_INTERACTIVE_ENV, ...indexFile === undefined ? {} : { GIT_INDEX_FILE: indexFile } },
       })
       const [stdout, stderr, outcome] = await Promise.all([
         readAll(handle.stdout),

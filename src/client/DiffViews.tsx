@@ -32,7 +32,12 @@ import { AddExcerptButton, useExcerptMenu } from './FileActions.tsx'
 import { IconActionButton } from './IconActionButton.tsx'
 import { blockBounds, sideHunk, unifiedHunk } from './code-excerpt.ts'
 import { useCodeSelection } from './use-code-selection.ts'
-import { finalNewlineChange, inlineBlockAt, originalFromPatch } from './inline-diff.ts'
+import { blameLineNumber, blameSide, type CompareBlameSource } from './compare-blame.ts'
+import { blameDate, blameWhen, shortHash } from './blame-view.ts'
+import type { LocatedBlameLine } from '../blame.ts'
+import { useCompareBlame } from './use-compare-blame.ts'
+import { finalNewlineChange, inlineBlockAt, savedPatchDiff } from './inline-diff.ts'
+import { changedLineEndings, lineEndingOf, withLineEnding } from './line-endings.ts'
 import css from './GitWorkbenchPanel.module.css'
 
 const SPLIT_MIN = 0.15
@@ -42,9 +47,11 @@ const BLOCK_BAR_CLEARANCE = 31
 /* ---------- diff rendering: rows, word-level ranges, syntax pass ---------- */
 
 /** Windowed history/compare diff with a fixed navigation and quote toolbar. */
-export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialLine }: {
+export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialLine, blameSource, onToggleBlame }: {
   initialLine?: number
   fileHeader?: ReactNode
+  blameSource?: CompareBlameSource
+  onToggleBlame?: () => void
   segment: string
   path: string
   palette: string
@@ -58,6 +65,7 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
   const shikiTheme = shikiThemeOf(palette)
   const grammarGen = useSyncExternalStore(subscribeGrammarLoaded, grammarLoadCount)
   const rowsWithWords = useMemo(() => attachWordRanges(parseRows(segment)), [segment])
+  const endingChange = useMemo(() => changedLineEndings(rowsWithWords), [rowsWithWords])
   const sides = useMemo(() => gutterSides(rowsWithWords), [rowsWithWords])
   const scrollRef = useRef<HTMLDivElement>(null)
   const preRef = useRef<HTMLPreElement>(null)
@@ -74,6 +82,17 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
   const texts = useMemo(() => rowsWithWords.map(row => row.text), [rowsWithWords])
   const flow = useVariableRowWindow({ scrollRef, rowsRef: preRef, texts, mountKey: path, scope: 'u', enabled: wrap })
   const win = wrap ? flow.win : fixed
+  const blame = useCompareBlame(blameSource, rowsWithWords, win)
+  const visibleRows = rowsWithWords.slice(win.start, win.end)
+  const [pickedBlame, setPickedBlame] = useState<{ source: CompareBlameSource; index: number; entry: LocatedBlameLine } | null>(null)
+  const attributedRows = blameSource ? visibleRows.map(row => blame[blameSide(row)]?.get(blameLineNumber(row))) : []
+  const firstAddition = attributedRows.findIndex((entry, i) => entry && visibleRows[i]?.kind === 'add')
+  const firstAttributed = firstAddition >= 0 ? firstAddition : attributedRows.findIndex(entry => entry !== undefined)
+  const defaultEntry = attributedRows[firstAttributed]
+  const detail = pickedBlame?.source === blameSource ? pickedBlame
+    : defaultEntry && blameSource ? { source: blameSource, index: win.start + firstAttributed, entry: defaultEntry } : null
+  const detailRow = detail ? rowsWithWords[detail.index] : undefined
+  const showBlameColumn = blameSource !== undefined && (blame.pending || firstAttributed >= 0)
   const syntax = useMemo(
     () => highlightForRowsWindow(rowsWithWords, lang, shikiTheme, win.start, win.end),
     [rowsWithWords, lang, shikiTheme, win.start, win.end, grammarGen],
@@ -139,6 +158,8 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
     <div className={css.diffWrap} onKeyDown={find.onPaneKeyDown}>
       <EditorToolbar file={fileHeader} className={css.diffNav}>
         <ChangeNavigation t={t} current={Math.min(quoteBlock, changes - 1)} total={changes} onWalk={quoteWalk} />
+        {onToggleBlame ? <IconActionButton icon="blame" label={t('blameToggle')} hint={t('blameHint')}
+          pressed={blameSource !== undefined} onClick={onToggleBlame} /> : null}
         {selection.available || changes > 0 ? <AddExcerptButton file={{ path }} kind={selection.available ? 'selection' : 'hunk'} capture={selection.available ? selection.capture : () => {
           const live = selection.capture()
           if (live) return live
@@ -149,15 +170,38 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
           <IconActionButton icon="search" label={t('findInDiff')} hint={t('findHint')} onClick={find.show} />
         </EditorMenu> : <FindToggle find={find} t={t} />}
       </EditorToolbar>
+      {endingChange ? <div className={`${css.sideNotice} ${css.sideReadOnly}`}>{t('diffLineEndingChange', { from: endingChange.old, to: endingChange.next })}</div> : null}
       {find.open ? <DiffFindBar find={find} t={t} /> : null}
+      {blameSource ? <>
+        {detail && detailRow ? <div className={css.compareBlameDetails} role="status" data-gs-part="compare-blame-details">
+          <span className={css.compareBlameLocation}>{t(blameSide(detailRow) === 'base' ? 'compareBase' : 'compareHead')} · {t('blameLine', { line: detail.entry.line })}</span>
+          <strong>{detail.entry.author}</strong>
+          <time>{blameWhen(detail.entry.time)}</time>
+          <code title={detail.entry.hash}>{shortHash(detail.entry.hash)}</code>
+          <span className={css.compareBlameSummary} title={detail.entry.summary}>{detail.entry.summary}</span>
+        </div> : null}
+        {blame.outdated || blame.failed || !detail ? <div className={css.compareBlameStatus} role="status">
+          {t(blame.outdated ? 'compareBlameHostOutdated' : blame.failed ? 'compareBlameFailed'
+            : blame.pending ? 'blameLoading' : 'compareBlameEmpty')}
+          {!blame.outdated && blame.failed ? <button type="button" className={css.blockBtn} onClick={blame.retry}>{t('retryRead')}</button> : null}
+        </div> : null}
+      </> : null}
       <div ref={scrollRef} className={css.diffScroll} tabIndex={-1} onMouseUp={selection.update} onKeyUp={selection.update}
         onContextMenu={event => excerptMenu({ path }, selection.read(), event)}>
     <pre ref={preRef} className={wrap ? `${css.diffPre} ${css.diffPreWrap}` : css.diffPre}>
       {win.padTop > 0 ? <div className={css.diffSpacer} style={{ height: `${win.padTop}px` }} aria-hidden="true" /> : null}
-      {rowsWithWords.slice(win.start, win.end).map((row, k) => {
+      {visibleRows.map((row, k) => {
         const i = win.start + k
+        const entry = attributedRows[k]
         return (
         <div key={i} className={`${css.line} ${unifiedRowClass(row.kind)}`} data-quote-current={blocks[i] === quoteBlock ? '' : undefined} data-block={blocks[i]! >= 0 ? blocks[i] : undefined} onMouseDown={() => { if (blocks[i]! >= 0) setQuoteBlock(blocks[i]!) }} {...rowMark('u', i)}>
+          {showBlameColumn ? <span className={css.compareBlameCell}>
+            {entry && blameSource ? <button type="button" title={entry.author} aria-pressed={detail?.index === i}
+              aria-label={`${t('blameLine', { line: entry.line })} · ${entry.author} · ${shortHash(entry.hash)}`}
+              onMouseDown={event => event.stopPropagation()} onClick={() => setPickedBlame({ source: blameSource, index: i, entry })}>
+              <span>{entry.author}</span><time>{blameDate(entry.time)}</time>
+            </button> : null}
+          </span> : null}
           {sides.old ? <span className={css.lnOld}>{row.kind === 'add' || row.kind === 'hunk' ? '' : row.oldL}</span> : null}
           {sides.new ? <span className={css.lnNew}>{row.kind === 'del' || row.kind === 'hunk' ? '' : row.newL}</span> : null}
           <span className={`${css.gutter} ${row.kind === 'add' ? css.signAdd : row.kind === 'del' ? css.signDel : ''}`}>
@@ -354,13 +398,8 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   const lang = shikiLangOf(path)
   const shikiTheme = shikiThemeOf(palette)
   const grammarGen = useSyncExternalStore(subscribeGrammarLoaded, grammarLoadCount)
-  const rows = useMemo(() => {
-    if (sides === null || sides.diff.length === 0) return []
-    const file = parsePatch(sides.diff)
-    // A diff with no hunk (mode-only change, or text patch-model cannot parse)
-    // has no rows to align; the no-change treatment below is the honest view.
-    return file === null ? [] : alignRows(file)
-  }, [sides])
+  const patch = useMemo(() => parsePatch(sides?.diff ?? ''), [sides?.diff])
+  const rows = useMemo(() => patch === null ? [] : alignRows(patch), [patch])
   /**
    * How many separate places this file changed — the count the nav walks.
    * Rows change when a diff is fetched, not when the editor buffer changes, so
@@ -457,20 +496,13 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   /** The editor half of the pane, present only on the unstaged layer. */
   const editable = layer === 'unstaged' && edit.armed
   const dirty = isDirty(edit)
-  // Whether this payload may enter the editor at all: text carrying \r would
-  // be normalised to \n by the textarea the moment it landed, and the next
-  // save would rewrite every line ending in the file. The gate lives in
-  // `side-edit.ts` with the rest of the buffer's rules.
-  const armable = sides !== null && editableSides(sides)
-  // Which sentence the withheld editor gets: CRLF and a non-UTF-8 encoding are
-  // different problems, and one message for both leaves the reader guessing
-  // whether converting line endings would help.
-  const refusal = sides === null ? null : armRefusal(sides)
+  const ending = useMemo(() => sides === null ? null : lineEndingOf(sides.targetText), [sides])
+  const refusal = sides === null ? null : armRefusal(sides, ending)
+  const armable = sides !== null && refusal === null
+  const usesEditBuffer = editable || inline && layer === 'unstaged' && armable
   useEffect(() => {
     if (inline && layer === 'unstaged' && sides && !edit.armed && editableSides(sides)) setEdit(prev => armEdit(prev, sides))
   }, [inline, layer, sides, edit.armed])
-
-
   // The drawer guards every gesture that would drop the buffer — selecting
   // another file, closing, switching the main tab — so it needs the flag as
   // it changes, not at click time from a stale render. Reported on the FLAG
@@ -488,7 +520,15 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   // the reader types. It is the diff's own left column joined back up — every
   // row of a full-context diff carries a left cell unless the line is an
   // addition, which by definition is not on that side.
-  const indexText = useMemo(() => originalFromPatch(sides?.diff ?? '', sides?.targetText ?? ''), [sides])
+  const savedDiff = useMemo(() => savedPatchDiff(patch), [patch])
+  const indexText = savedDiff?.original ?? sides?.targetText ?? ''
+  const oldEnding = useMemo(() => lineEndingOf(indexText), [indexText])
+  const displayedEnding = dirty ? edit.lineEnding : ending
+  const endingLabel = displayedEnding === 'mixed' ? t('lineEndingMixed') : displayedEnding
+  const endingNotice = savedDiff?.newEnding === displayedEnding && oldEnding && oldEnding !== 'mixed' && endingLabel && oldEnding !== displayedEnding
+    ? t('lineEndingChange', { from: oldEnding, to: endingLabel }) : endingLabel
+  const readOnlyNotice = refusal === 'encoding' ? t('encodingNotice')
+    : refusal === 'mixed' ? t('mixedEndingNotice') : refusal === 'cr' ? t('crEndingNotice') : undefined
   const newlineNotice = sides ? finalNewlineChange(indexText, editable ? edit.buffer : sides.targetText) : null
   // Reuse the bounded file-token cache for both editable and removed text.
   const editPaint = useMemo<PaintFn | null>(() => {
@@ -526,9 +566,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   // Arming drops the caret straight into the buffer: the click that armed the
   // editor said "I want to type here", and a second click to focus is a tax.
 
-  /** Arm the editor from the payload on screen; the unstaged tab, and only
-   *  for a payload `editableSides` accepts — armEdit itself refuses the rest,
-   *  so even a stray call cannot put CRLF text into the buffer. */
+  /** Arm the editor from the working-tree payload on screen. */
   const arm = (block?: number): void => {
     if (sides === null || layer !== 'unstaged' || !editableSides(sides)) return
     const viewport = scrollRef.current === null ? 0 : anchorFor(scrollRef.current.scrollTop)
@@ -550,8 +588,8 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
    * overwrite actions read the file's true current state. Everything else is
    * a failed save with a sentence.
    */
-  const runSave = async (expectedSha: string): Promise<void> => {
-    if (sides === null || !dirty || saving) return
+  const runSave = async (expectedSha: string, lineEnding = edit.lineEnding): Promise<void> => {
+    if (sides === null || !dirty || saving || refusal !== null) return
     const savedText = edit.buffer
     // The edit session this save belongs to. A slow RPC can outlive a file or
     // layer switch, and applying THIS save's outcome to the NEXT file's edit
@@ -561,14 +599,14 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
     const session = idRef.current
     setSaving(true)
     try {
-      const result = await writeChecked(statsPath, path, savedText, expectedSha, new AbortController().signal)
+      const result = await writeChecked(statsPath, path, withLineEnding(savedText, lineEnding), expectedSha, new AbortController().signal)
       const stillHere = idRef.current === session
       if (result === null) {
         if (stillHere) setSaveFailed({ title: t('saveUnavailable'), detail: '' })
       } else if (result.ok) {
         if (stillHere) {
           setSaveFailed(null)
-          setEdit(prev => applySaveOk(prev, savedText, result.sha ?? ''))
+          setEdit(prev => applySaveOk(prev, savedText, result.sha ?? '', lineEnding))
         }
         onSaved()
       } else if (result.failure === 'stale') {
@@ -590,8 +628,9 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
    * what the host checks the overwrite against); until then the button waits,
    * because re-sending the refused sha would just refuse again.
    */
-  const canOverwrite = dirty && edit.conflict && sides !== null && sides.targetSha !== edit.baseSha
-  const overwrite = (): Promise<void> => sides === null ? Promise.resolve() : runSave(sides.targetSha)
+  const canOverwrite = dirty && edit.conflict && sides !== null && refusal === null && sides.targetSha !== edit.baseSha
+  const overwrite = (): Promise<void> => sides === null ? Promise.resolve()
+    : runSave(sides.targetSha, ending === 'LF' || ending === 'CRLF' ? ending : edit.lineEnding)
   /** Reload: the reader chose the file over the buffer; drop the edits. */
   const reload = (): void => {
     setSaveFailed(null)
@@ -842,19 +881,14 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
             ) : null}
           </span>
         ) : null}
-        {/* Editing arms explicitly and saves explicitly — the two halves of
-            "never per keystroke". Save enables only while dirty; Revert drops
-            the buffer back onto its basis without touching the file. A
-            payload the CRLF gate refuses offers no Edit button at all — the
-            notice below says why rather than leaving a button that does
-            nothing. */}
+        {/* Save is explicit. Revert drops the buffer back onto its basis. */}
         {layer === 'unstaged' ? (
           <span className={`${css.sideActions}${currentBlock !== null ? ` ${css.sideActionsAdjacent}` : ''}`}>
             {edit.armed ? (
               <>
                 <IconActionButton icon="save" label={t('fileSave')}
                   className={`${css.blockBtn}${dirty ? ` ${css.sideSaveReady}` : ''}`}
-                  disabled={!dirty || saving}
+                  disabled={!dirty || saving || refusal !== null}
                   onClick={() => { void runSave(edit.baseSha) }}
                 />
                 <IconActionButton icon="revert" label={t('fileRevert')}
@@ -873,11 +907,11 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
         </EditorMenu>
       </EditorToolbar>
       {dirty ? <div className={css.sideNotice}>{t('editingNotice')}</div> : null}
-      {layer === 'unstaged' && refusal !== null && !edit.armed ? <div className={`${css.sideNotice} ${css.sideReadOnly}`} title={t(refusal === 'encoding' ? 'encodingNotice' : 'crlfNotice')}>
-        <span>{t(refusal === 'encoding' ? 'encodingReadOnlyShort' : 'crlfReadOnlyShort')}{newlineNotice ? ` · ${t(newlineNotice)}` : ''}</span>
-        <span className={css.sideReadOnlyHint}>{t('readOnlyDetails')}</span>
+      {(endingNotice || newlineNotice || layer === 'unstaged' && refusal !== null) ? <div className={`${css.sideNotice} ${css.sideReadOnly}`} title={layer === 'unstaged' ? readOnlyNotice : undefined}>
+        <span>{[endingNotice, newlineNotice && t(newlineNotice), layer === 'unstaged' && refusal !== null
+          ? t(refusal === 'encoding' ? 'encodingReadOnlyShort' : 'readOnlyShort') : null].filter(Boolean).join(' · ')}</span>
+        {layer === 'unstaged' && refusal !== null ? <span className={css.sideReadOnlyHint}>{t('readOnlyDetails')}</span> : null}
       </div> : null}
-      {newlineNotice && (layer !== 'unstaged' || refusal === null || edit.armed) ? <div className={`${css.sideNotice} ${css.sideReadOnly}`}>{t(newlineNotice)}</div> : null}
       {/* §4's row: the file moved underneath a dirty buffer — by the poll's
           notice or by a refused save — and the reader chooses which version
           survives. Overwrite waits for the refetch the refusal triggered, so
@@ -1000,8 +1034,10 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
           {bodyState.kind === 'editor' ? (
             <CodeEditor
               reference={{ file: { path }, source: { layer, diffSha: sides?.diffSha, blob: edit.baseSha, unsaved: dirty } }}
-              value={inline && !editable ? sides.targetText : edit.buffer}
+              value={usesEditBuffer ? edit.buffer : sides.targetText}
+              lineEnding={usesEditBuffer ? edit.lineEnding : undefined}
               original={indexText}
+              savedDiff={savedDiff}
               onChange={next => { setEdit(prev => ({ ...prev, buffer: next })) }}
               paint={editPaint}
               paintDeleted={deletedPaint}

@@ -13,6 +13,7 @@ export interface Row {
   readonly text: string
   readonly oldL: number
   readonly newL: number
+  readonly noNewline?: true
 }
 
 export interface RowWithRanges extends Row {
@@ -48,25 +49,33 @@ export function parseRows(segment: string): Row[] {
   const lines = segment.split('\n')
   let oldL = 0
   let newL = 0
-  for (const line of lines) {
-    if (line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('old mode')
-      || line.startsWith('new mode') || line.startsWith('--- ') || line.startsWith('+++ ')
-      || line.startsWith('new file') || line.startsWith('deleted file') || line.startsWith('similarity')
-      || line.startsWith('rename from') || line.startsWith('rename to') || line.startsWith('\\ No newline')) continue
+  let hasHunk = false
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!
     if (line.startsWith('@@')) {
       const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
-      if (m) { oldL = Number.parseInt(m[1]!, 10); newL = Number.parseInt(m[2]!, 10) }
+      if (m) {
+        oldL = Number.parseInt(m[1]!, 10)
+        newL = Number.parseInt(m[2]!, 10)
+        hasHunk = true
+      }
       rows.push({ kind: 'hunk', text: line, oldL: 0, newL: 0 })
       continue
     }
+    if (line.startsWith('\\ No newline') || (line === '' && i === lines.length - 1)) continue
+    if (!hasHunk && (line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('old mode')
+      || line.startsWith('new mode') || line.startsWith('--- ') || line.startsWith('+++ ')
+      || line.startsWith('new file') || line.startsWith('deleted file') || line.startsWith('similarity')
+      || line.startsWith('rename from') || line.startsWith('rename to'))) continue
+    const newline = lines[i + 1]?.startsWith('\\ No newline') ? { noNewline: true as const } : {}
     if (line.startsWith('+')) {
-      rows.push({ kind: 'add', text: line.slice(1), oldL: 0, newL })
+      rows.push({ kind: 'add', text: line.slice(1), oldL: 0, newL, ...newline })
       newL += 1
     } else if (line.startsWith('-')) {
-      rows.push({ kind: 'del', text: line.slice(1), oldL, newL: 0 })
+      rows.push({ kind: 'del', text: line.slice(1), oldL, newL: 0, ...newline })
       oldL += 1
     } else {
-      rows.push({ kind: 'context', text: line.slice(1), oldL, newL })
+      rows.push({ kind: 'context', text: line.slice(1), oldL, newL, ...newline })
       oldL += 1; newL += 1
     }
   }

@@ -155,7 +155,7 @@ export interface GitOpResult {
 }
 
 /** The host endpoints under `gitWorkbench/` that change something. */
-export type GitOpName = 'stage' | 'unstage' | 'commit' | 'fetch' | 'pull' | 'push' | 'discardFile' | 'applyBlocks' | 'switchBranch'
+export type GitOpName = 'stage' | 'unstage' | 'commit' | 'fetch' | 'pull' | 'push' | 'discardFile' | 'discardFolder' | 'applyBlocks' | 'switchBranch'
 
 /** Extra arguments an operation needs beyond the worktree path. */
 export interface GitOpPayload {
@@ -177,6 +177,8 @@ export interface GitOpPayload {
   /** `discardFile` only: the effect the confirmation stated. The host refuses
    *  if the file changed underneath the dialog and now means something else. */
   readonly expectedEffect?: string
+  readonly folder?: string
+  readonly token?: string
   /** `applyBlocks` only: the layer whose diff the `diffSha` is over, and the
    *  block's hunk-line indices (`side-rows.blockLines`). The host re-fetches
    *  that layer's diff and refuses unless the sha still matches. */

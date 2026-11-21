@@ -18,7 +18,7 @@ interface Actions {
   add(file: ActionFile): void
   excerpt(file: ActionFile, excerpt: CodeExcerpt): void
   annotate(file: ActionFile, excerpt: CodeExcerpt): void
-  annotations?: { store: AnnotationStore; sessionId: string; bridge: ReferenceBridge; draftActions?: DraftActions; active: boolean; report(key: WorkbenchKey): void }
+  annotations?: { store: AnnotationStore; sessionId: string; bridge: ReferenceBridge; draftActions?: DraftActions; active: boolean; report(key: WorkbenchKey | null): void }
   excerptMenu(file: ActionFile, excerpt: CodeExcerpt, event: MenuEvent): void
   menu(file: ActionFile, event: MenuEvent): void
   copyFile(file: ActionFile, kind: 'name' | 'relative' | 'absolute'): void
@@ -186,7 +186,7 @@ export function FileActionsProvider({ children, t, sessionId, worktreePath, repo
       pending.current = ctrl
       setNotice('fileReferenceLoading')
       prepareExcerptInsertion(bridge, sessionId, worktreePath, { repoRoot, path: canonical.path, deleted: canonical.status === 'deleted', view,
-        ...canonical.previousPath === undefined ? {} : { previousPath: canonical.previousPath } }, excerpt, draftActions, t('codeReferenceHeading'), ctrl.signal)
+        ...canonical.previousPath === undefined ? {} : { previousPath: canonical.previousPath } }, excerpt, draftActions, t('codeReferenceHeading'), ctrl.signal, t)
         .then(result => {
           if (ctrl.signal.aborted || !alive.current || !current.current.active || current.current.sessionId !== sessionId) return
           if (result.kind !== 'ready') { setNotice('fileReferenceUnavailable'); return }
@@ -198,7 +198,7 @@ export function FileActionsProvider({ children, t, sessionId, worktreePath, repo
       return
     }
     try {
-      report(insertExcerpt(bridge, sessionId, draftActions, excerptText(repoRoot, canonical, view, excerpt, t('codeReferenceHeading'))))
+      report(insertExcerpt(bridge, sessionId, draftActions, excerptText(repoRoot, canonical, view, excerpt, t('codeReferenceHeading')), t))
     } catch { setNotice('fileReferenceFailed') }
   }, [])
   const excerpt = useCallback((file: ActionFile, value: CodeExcerpt): void => insertQuote(current.current, file, value), [insertQuote])

@@ -104,7 +104,7 @@ irm https://raw.githubusercontent.com/young1lin/dsh-ui-gitworkbench/main/scripts
 | 单文件撤回（Rollback）与文件列表关键字过滤 | ✅ | 对 live app 实测：撤回弹窗措辞随 host 实时推导的后果变化、取消不动手、执行后 fixture 回静息态；过滤框多词 AND、忽略折叠、根勾选只动可见行 |
 | 变更块导航与 Staged 恢复出口 | ✅ | `tests/edit-hunk-actions.test.ts` + scratch fixture live probe：Staged 常驻 Unstage file，多块另有 Unstage hunk；操作后回到 Unstaged，页面无错误 |
 | 客户端半被类型检查 | ✅ | `tsconfig.client.json` 进了 `bundle`/`typecheck`；曾故意写坏一处，确认报 `TS2322` |
-| 主题 7 族 × 亮暗 + 跟随系统明暗 | ✅ | `tests/theme-palettes.test.ts` 把 `themes.ts` 与 `.module.css` 互扣（两个方向都验过会红）；`lib/client.js` 含全部 14 套调色板 |
+| 主题 8 族 × 亮暗，支持跟随 DSH | ✅ | `tests/theme-palettes.test.ts` 核对主题列表与调色板选择器；DeepSeek Harness 使用宿主配色 |
 | 背景图 / 自定义 CSS 的项目+全局存储 | ✅ | 对**构建产物** `lib/index.js` 跑 styleGet/styleSet 全流程（临时 HOME，18/18 PASS）：读写、项目优先、越界钳制、恶意 image 拒绝、清空删记录、非仓库拒绝、两作用域并发写不互相覆盖 |
 | Ctrl/Cmd+F 查找面板穿抽屉的控件，并报 `当前 / 总数` | ✅ | `python scripts/verify_search_panel.py`：24 项实机检查（条随调色板重绘、控件同高同圆角、命中底色非库自带、窄窗格回流、计数随 Enter 前进） |
 | diff 窗格里的图片（变更 / 历史 / 对比）与统一 diff 的 Ctrl+F | ✅ | `python scripts/verify_pane_image_find.py`：18 项实机检查，scratch worktree `imghist`（工作区改动 / 未跟踪 / 该提交 / 父提交 / 对比 head 各一张图；Ctrl+F 开条、计数、Enter 逐个走完 22 个命中、下折时滚动、绕回、Esc 关闭并还焦点） |
@@ -166,8 +166,9 @@ export function apply(ctx) {
 - **逐块操作**：`DiffViews.tsx` 用完整上下文 side rows 把连续增删行归成块；点击代码块或按 F7 / Shift+F7 更新显式 current block，头部固定按钮始终作用于这一个块。Unstaged 提供 Stage / Revert，Staged 提供 Unstage hunk / file；整文件 Unstage 在点击时才收集所有变化行，并沿用 `diffSha` 过期检查。Edit 模式改用 working-tree 真实行号计算 CodeMirror 的 dense 滚动位置，dirty buffer 只禁用 Git 区块操作，不隐藏按钮。
 - diff 渲染：`renderDiff(segment)` 把统一 diff 逐行分类，渲染成 `[老行号][新行号][+/-槽][代码]` 的 flex 行；行号从 `@@ -a,b +c,d @@` 解析并随行递增。
 - **样式装载**：`GitWorkbenchPanel.module.css` 只是一张清单，按功能 `@import` `styles/*.css`；构建在 CSS Modules 作用域化之前内联它们，运行时仍是一张类名表和一个 `<style>`，不是十次网络或十个 style 标签。
-- **配色**：面板自带调色板，不走 dsh 主题 token——diff 需要 增/删/词级/语法 四组颜色，dsh 没有定义。**所有颜色都过 `--gs-*` token**，字面色只出现在 `.overlay[data-gs-theme='<family>-<mode>']` 的调色板块里；换主题＝换一组 token，别的什么都不动。**只有状态卡（在 dsh 原生 chrome 里）保留 `--dsw-*` token**。
-  - 主题族与解析逻辑在 `src/client/themes.ts`（不 import CSS/React，因此可被测试直接加载）：GitHub / IntelliJ IDEA / VS Code / One / Solarized / Nord / Cyberpunk，各带亮暗两套。
+- **配色**：工作台界面通过 `--gs-*` token 取色，会话状态卡直接使用 DSH 的 `--dsw-*` token。
+  - 主题族与解析逻辑在 `src/client/themes.ts`。DeepSeek Harness、GitHub、IntelliJ IDEA、VS Code、One、Solarized、Nord 和 Cyberpunk 各有亮暗两套。
+  - DeepSeek Harness 使用宿主的界面、文件差异和 Shiki 颜色。可跟随应用，也可独立固定亮色或暗色。
   - 明暗默认 `system` = 跟随操作系统（`matchMedia('(prefers-color-scheme: dark)')`，挂载期间持续跟随）；显式选亮/暗则完全覆盖。
   - **明暗三个按钮的色块是写死的**白 / 近黑 / 对角各半，不取调色板：那三个按钮命名的就是颜色本身，暗色主题下把「亮色」画成深灰等于告诉用户反话。这是全文件唯一允许出现字面色的第二处。
   - `tests/theme-palettes.test.ts` 把 `themes.ts` 的族列表和 `.module.css` 的调色板选择器互相扣死：少一套调色板会让面板一个 `--gs-*` 都没有、整块退回浏览器默认色而不报错，所以这个不变量必须由测试守。
@@ -198,7 +199,8 @@ export function apply(ctx) {
 - **点击即显、不丢点击**：勾选走乐观更新 + 队列（`stage-tree.ts` 的 `nextBatch` 按动作聚批，一次 drain 只发一个 Git 调用），120ms 内连点两下都会入队生效；状态回包经 `settledTicks` 对账后落定。
 - **提交**：`commit(worktreePath, message, amend, signal)`——消息整段作一个 argv 元素传 `-m`（多行 body 是常态，拆分才是风险），绝不 `-a`：面板有自己的暂存区，全量扫进去等于让分区变成摆设。
 - **同步**：`syncStatus` 读取当前符号引用、upstream 和远端配置，不扫描工作树。Ahead、behind 和 upstream 来自 Git 引用的跟踪信息。`fetch --prune` 删除过期远端引用。`pull --ff-only/--rebase/--no-rebase` 由按钮显式指定模式。`push` 在没有 upstream 时用 `--set-upstream origin <branch>`，被拒时可归类为 `diverged`。
-- **单文件撤回（IDEA 的 Rollback）**：`discardPlan` / `discardFile`，计划推导在 `src/discard-ops.ts`（纯函数）。语义与 IDEA 一致：**不问暂存与否**，索引与工作区一起回退——改过的还原、未提交过的删除、误删的找回、改名撤销；目录不提供这个手势。计划由 host 用**全树** `git status` 现场推导（git 靠「一删一增」配对才认出改名，带单文件 pathspec 的 status 只看到一半，会把「撤销改名」错读成「还原一个 + 删掉另一个」，见 §6.16）；弹窗措辞来自推导出的后果（找回已删文件是纯收益，不弹窗）；执行前重推一遍并核对后果一致，文件变了就什么都不做。危险拼法禁令同上且更严：只有 `git restore` 加单个 pathspec（`--` 之后），删除走文件系统但拒绝绝对路径 / 盘符 / UNC / `..` 并按解析后路径复查在工作区内——`tests/discard-ops.test.ts` 扫描本模块可产出的每条计划守这条线。
+- **单文件撤回（IDEA 的 Rollback）**：`discardPlan` / `discardFile`，计划推导在 `src/discard-ops.ts`（纯函数）。语义与 IDEA 一致：**不问暂存与否**，索引与工作区一起回退——改过的还原、未提交过的删除、误删的找回、改名撤销。计划由 host 用**全树** `git status` 现场推导（git 靠「一删一增」配对才认出改名，带单文件 pathspec 的 status 只看到一半，会把「撤销改名」错读成「还原一个 + 删掉另一个」，见 §6.16）；弹窗措辞来自推导出的后果（找回已删文件是纯收益，不弹窗）；执行前重推一遍并核对后果一致，文件变了就什么都不做。危险拼法禁令同上且更严：只有 `git restore` 加单个 pathspec（`--` 之后），删除走文件系统但拒绝绝对路径 / 盘符 / UNC / `..` 并按解析后路径复查在工作区内——`tests/discard-ops.test.ts` 扫描本模块可产出的每条计划守这条线。
+- **文件夹撤回**：在 Changes 的目录行打开撤回清单，一次确认目录内的改动，包括被筛选隐藏的文件。清单逐项标明还原、删除或撤销改名。宿主执行前重新核对清单和文件状态，确认后出现变化时要求重新预览。忽略文件保留，子模块与嵌套仓库应在各自的工作树中处理。
 - **失败要说人话**：`classifyFailure` 把 stderr/exit 归类为 auth / no-upstream / diverged / conflict / nothing-to-commit / dirty，原始文本随行返回——归类是提示，不替代证据。子进程环境关掉全部凭据提示（`GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、askpass 置空）：`stdin:'ignore'` 不会把交互提示变成错误，只会变成没人能回答的等待，而那等待挂在宿主进程里——一个过期的 token 就能挂死整个插件 30s。
 
 ### 2.6 历史过滤（宿主 `src/log-filter.ts` + `src/shortlog.ts`；客户端 `log-filter-query.ts` / `calendar.ts` / `dir-tree.ts` / `path-select.ts`）
@@ -530,7 +532,7 @@ files/numstat 全 0），此前一个字不说，现在给一行「想看另一�
 幻影提示出现、fileDiff 空返回、真差异照常渲染、方向提示出现、仅行尾对比带 ␍ 渲染）。
 
 ### 6.24 side-by-side 两列必须用整文件 pass 着色；Shiki 的 token 里没有 CRLF 的 CR
-并排视图的每一列本来就是**整文件**（`git diff -U1000000` 是覆盖全部的一个 hunk），所以知道块注释与模板字面量边界的整文件 pass 才是它的答案；`highlightWindow` 的逐行 re-lex 是给 unified diff 的**重建**规则——列没有被重建过，逐行冷启动重 lex 会把 JSX `{/* … */}` 无星号续行里的散文涂成关键字（`switch`、`in` 在句子里发亮）。两列与编辑器统一走 `highlightRange`（左右列缓存键分开，经 `token-cache.ts` 分块，新 chunk 一次调用、回滚不重算）。另一半：Shiki 按 `\r?\n` 切分输入，CRLF 行的 CR 不进任何 token，而渲染器从 runs 画 CR 字形且「一行的 runs 必须拼回该行」——`runsOf` 把丢掉的尾部补回最后一个 run。守卫 `tests/side-pane-syntax.test.ts` 用 **AST** 提取 `DiffViews.tsx` 的全部调用名断言 `highlightWindow` 不再被调用（文本扫描已被注释里的散文满足过两次）。
+并排视图的每一列本来就是**整文件**（`git diff -U1000000` 是覆盖全部的一个 hunk），所以知道块注释与模板字面量边界的整文件 pass 才是它的答案；`highlightWindow` 的逐行 re-lex 是给 unified diff 的**重建**规则——列没有被重建过，逐行冷启动重 lex 会把 JSX `{/* … */}` 无星号续行里的散文涂成关键字（`switch`、`in` 在句子里发亮）。两列与编辑器统一走 `highlightRange`（左右列缓存键分开，经 `token-cache.ts` 分块，新 chunk 一次调用、回滚不重算）。另一半：Shiki 按 `\r?\n` 切分输入，CRLF 行的 CR 不进任何 token，而 diff 的 runs 必须拼回原始行以保留选择坐标——`runsOf` 把丢掉的尾部补回最后一个 run。守卫 `tests/side-pane-syntax.test.ts` 用 **AST** 提取 `DiffViews.tsx` 的全部调用名断言 `highlightWindow` 不再被调用（文本扫描已被注释里的散文满足过两次）。
 
 ---
 
@@ -561,9 +563,9 @@ Harness 的 `.titleCluster` 用 `overflow: clip` 加 `mask-image` 裁剪并渐�
 
 支持公开侧栏接口的 DSH 中，状态卡打开 `sidebar.right.pane.tab` 的 Git 工作台，保留原生分栏、浮动与全屏操作；侧栏能力不足时保留浮层入口。标签注册 `keepMounted: true`，切换标签、Session 或收起侧栏保留所选 worktree、查看位置和编辑缓冲。隐藏的标签停止订阅状态刷新通知并取消待插入事务，确认弹窗释放全局 Escape 监听。原生关闭通过 `registerCloseHandler` 接入未保存编辑确认；后台标签需要确认时先显示该标签，确认后的准入只覆盖这一次关闭。
 
-选中代码后使用「将选中代码添加到对话」图标；差异工具栏的图标引用当前块。引用携带所看仓库、路径、版本、列侧、行列范围和实际文本；差异块保留新旧范围及增删行，未保存编辑标记 `unsaved`。工作台通过 DSH 公开的输入来源 codec 序列化标签，通过 `userText` 规则和消息节点插槽渲染已发送引用。点击代码标签先尝试在保留的编辑器中恢复选区：仓库、路径、版本、暂存层及已捕获的内容身份必须一致，实际代码也必须匹配；旧侧仍定位旧侧，差异块核对两侧。从文件列表回跳会展开代码区，保留工具栏、未保存编辑和撤销历史。无法准确定位时才显示保存的只读快照，返回原编辑器继续操作。文件引用按对应 worktree 或冻结版本打开。以上操作保留草稿，不自动保存或发送。旧版绝对路径 mention 没有保存版本身份，只按该路径所属工作树打开。消息节点渲染需要提供该公开接口的 DSH 版本（在 0.2.2-rc.1 核实）。
+选中代码后使用「将选中代码添加到对话」图标；差异工具栏的图标引用当前块。引用携带所看仓库、路径、版本、列侧、行列范围和实际文本；差异块保留新旧范围及增删行，未保存编辑标记 `unsaved`。工作台通过 DSH 公开的输入来源 codec 序列化标签，通过 `userText` 规则和消息节点插槽渲染已发送引用。点击草稿里的代码标签先尝试在保留的编辑器中恢复选区：仓库、路径、版本、暂存层及已捕获的内容身份必须一致，实际代码也必须匹配；旧侧仍定位旧侧，差异块核对两侧。从文件列表回跳会展开代码区，保留工具栏、未保存编辑和撤销历史。已发送消息的代码标签和无法准确定位的草稿引用直接显示保存的只读快照，返回后可继续操作原编辑器。文件引用按对应 worktree 或冻结版本打开。以上操作保留草稿，不自动保存或发送。旧版绝对路径 mention 没有保存版本身份，只按该路径所属工作树打开。消息节点渲染需要提供该公开接口的 DSH 版本（在 0.2.2-rc.1 核实）。
 
-停靠栏的 Changes 使用 CodeMirror 官方 `unifiedMergeView` 合并显示删除行与新版代码，默认直接编辑新版，可切回左右对照；暂存层与受保护编码只读。比较时仅忽略 CRLF 与 LF 的差别，保留原始内容及引用坐标，真实的末尾换行变化单独提示。CodeMirror 管理差异、增量更新和未修改段折叠；可见删除 widget 接入高度有界的只读 CodeMirror，避免大段删除产生整段 DOM。Shiki 只为可见行着色。选中行及字符有持续高亮，焦点移到草稿后仍保留。 新旧代码使用同一正文列；删除块通过提示提供旧行范围，横向滚动沿用主区域，软换行随主编辑器切换。
+停靠栏的 Changes 使用 CodeMirror 官方 `unifiedMergeView` 合并显示删除行与新版代码，默认直接编辑新版，可切回左右对照。合并视图在文本匹配磁盘版本时沿用 Git 的完整差异位置，输入时通过 CodeMirror 增量更新。行尾样式在顶部提示，保存沿用文件的 LF 或 CRLF，并保留是否存在末尾换行。暂存层、混合行尾、旧式 CR 和受保护编码为只读。CodeMirror 管理差异、增量更新和未修改段折叠；可见删除 widget 接入高度有界的只读 CodeMirror，避免大段删除产生整段 DOM。Shiki 只为可见行着色。选中行及字符有持续高亮，焦点移到草稿后仍保留。 新旧代码使用同一正文列；删除块通过提示提供旧行范围，横向滚动沿用主区域，软换行随主编辑器切换。
 
 `WorkbenchChrome` 的第一行保留仓库 / 工作树入口、视图菜单、刷新和更多菜单；原生停靠栏负责窗口控制。仓库入口展示当前路径、统计与版本，并提供独立的 Git 分支切换按钮及工作树查看列表。更多菜单按显示和远端同步分组，拉取策略在菜单内展开，设置单独打开。第二行由 `EditorToolbar` 合并文件选择、暂存层切换、差异块导航、上下文引用和编辑菜单；不超过 410px 时操作组换行。文件完整路径保存在提示中，历史提交与比较版本保留可见标记。选中代码时引用选区，否则引用当前块；完整文件引用、复制路径及暂存 / 回退 / 编辑操作放在编辑菜单。菜单使用 Radix Dropdown Menu，支持键盘导航、当前视图标记、关闭后的焦点恢复及窄栏定位。`dock-layout` 按页签保留提交、文件和代码位置；900px 以内切换显示列表与代码，更宽时展开列表可并排。CSS 隐藏保留的编辑器，返回时缓冲、选区和撤销不丢失。切换文件、版本、来源及关闭继续走未保存确认。提交区默认折叠并保留说明和 amend 状态。文案在 `locales.ts` 同时维护中英文。
 

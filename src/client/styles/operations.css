@@ -64,7 +64,7 @@
   cursor: pointer;
   transition: opacity 120ms ease, color 120ms ease;
 }
-.fileLi:hover .fileDiscard, .fileDiscard:focus-visible { opacity: 1; }
+.fileLi:hover .fileDiscard, .treeRow:hover > .fileDiscard, .fileDiscard:focus-visible { opacity: 1; }
 /* Red on hover, and only on hover. Standing red would make every row of a
    working tree look like a warning; arriving under the pointer is where the
    colour has something to say. */

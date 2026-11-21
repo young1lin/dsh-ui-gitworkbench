@@ -41,6 +41,12 @@ describe('returning a reference to its displayed source', () => {
     expect(savedSelectionRange(doc, target, 'old')).toBe(null)
   })
 
+  it('locates a CRLF snapshot in a buffer with logical LF separators', () => {
+    const buffer = Text.of(['before', 'abc', 'defghi', 'after'])
+    expect(savedSelectionRange(buffer, target, 'new', 0, '\r\n')).toEqual({ from: 8, to: 14 })
+    expect(savedSelectionRange(buffer, target, 'new')).toBeNull()
+  })
+
   it('refuses stale coordinates and changed code rather than selecting a nearby match', () => {
     expect(savedSelectionRange(Text.of(['before', 'changed', 'defghi']), target, 'new')).toBe(null)
     expect(savedSelectionRange(Text.of(['before', 'abc\r']), target, 'new')).toBe(null)

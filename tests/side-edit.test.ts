@@ -120,52 +120,29 @@ describe('markConflict — a refused (stale) save', () => {
   })
 })
 
-describe('editableSides — the CRLF gate', () => {
-  it('refuses a payload whose text carries any carriage return', () => {
-    // The textarea value API normalises \r\n to \n on entry, so arming a CRLF
-    // file would make the NEXT save rewrite every line ending — the gate
-    // declines the edit rather than translate endings on the way out.
-    expect(editableSides({ ...SIDES_V1, targetText: 'one\r\ntwo\r\n' })).toBe(false)
-    expect(editableSides({ ...SIDES_V1, targetText: 'a\rb' })).toBe(false)
-  })
-
-  it('allows LF text and an absent file', () => {
+describe('editing with a preserved line ending', () => {
+  it('arms CRLF, LF and absent files', () => {
     expect(editableSides(SIDES_V1)).toBe(true)
     expect(editableSides({ ...SIDES_V1, targetText: '', targetSha: '' })).toBe(true)
+    const crlf = armEdit(DISARMED, { ...SIDES_V1, targetText: 'one\r\ntwo\r\n' })
+    expect(crlf).toMatchObject({ armed: true, buffer: 'one\ntwo\n', lineEnding: 'CRLF' })
+    expect(isDirty(crlf)).toBe(false)
   })
 
-  it('is what armEdit refuses on: the state is handed back unchanged', () => {
-    const crlf = { ...SIDES_V1, targetText: 'one\r\ntwo\r\n' }
-    expect(armEdit(DISARMED, crlf)).toBe(DISARMED)
-    // And an armed editor stays exactly as it was — no buffer swap.
+  it('adopts format on a clean refresh or reload', () => {
+    const next = { ...SIDES_V1, targetText: 'one\r\ntwo\r\n', targetSha: 'sha-crlf' }
     const armed = armEdit(DISARMED, SIDES_V1)
-    expect(armEdit(armed, crlf)).toBe(armed)
+    expect(applySides(armed, next)).toMatchObject({ armed: true, buffer: 'one\ntwo\n', lineEnding: 'CRLF' })
+    const dirty = { ...armed, buffer: 'unsaved\n' }
+    expect(reloadSides(dirty, next)).toMatchObject({ armed: true, buffer: 'one\ntwo\n', lineEnding: 'CRLF' })
+    expect(applySides(dirty, next)).toMatchObject({ armed: true, buffer: 'unsaved\n', lineEnding: 'LF', conflict: true })
   })
 
-  it('disarms a clean armed editor whose file turned CRLF underneath', () => {
-    // The poll adopts while clean; a file rewritten with CRLF since must not
-    // leave an armed editor holding text the textarea would normalise.
-    // Adopted with LF endings: a disarmed buffer is what the Files tab
-    // shows, and an editor's document holds LF whatever it was handed.
-    const armed = armEdit(DISARMED, SIDES_V1)
-    const next = applySides(armed, { ...SIDES_V1, targetText: 'one\r\ntwo\r\n', targetSha: 'sha-crlf' })
-    expect(next).toMatchObject({ armed: false, buffer: 'one\ntwo\n', baseText: 'one\ntwo\n', baseSha: 'sha-crlf', conflict: false })
-  })
-
-  it('disarms on reload into CRLF content, and still adopts the text', () => {
-    const dirty = { ...armEdit(DISARMED, SIDES_V1), buffer: 'my edit\n', conflict: true }
-    const next = reloadSides(dirty, { ...SIDES_V1, targetText: 'one\r\n', targetSha: 'sha-crlf' })
-    expect(next).toMatchObject({ armed: false, buffer: 'one\n', baseSha: 'sha-crlf', conflict: false })
-  })
-
-  it('still keeps a dirty buffer over a CRLF refresh — the save refuses anyway', () => {
-    // Dirty never adopts; the CRLF file underneath shows up as a conflict,
-    // and the host's sha check is what stops the write, not this gate.
-    const dirty = { ...armEdit(DISARMED, SIDES_V1), buffer: 'my edit\n' }
-    const next = applySides(dirty, { ...SIDES_V1, targetText: 'one\r\n', targetSha: 'sha-crlf' })
-    expect(next.buffer).toBe('my edit\n')
-    expect(next.armed).toBe(true)
-    expect(next.conflict).toBe(true)
+  it('keeps the save format when a clean refresh sees the same unterminated file', () => {
+    const armed = armEdit(DISARMED, { ...SIDES_V1, targetText: 'one\r\n' })
+    const saved = applySaveOk({ ...armed, buffer: 'one' }, 'one', 'sha-single')
+    const refreshed = applySides(saved, { targetText: 'one', targetSha: 'sha-single' })
+    expect(refreshed).toMatchObject({ lineEnding: 'CRLF', buffer: 'one', armed: true })
   })
 })
 
@@ -174,12 +151,12 @@ describe('openSides — a file opened where the editor is the view', () => {
     expect(openSides(SIDES_V1)).toEqual(armEdit(DISARMED, SIDES_V1))
   })
 
-  it('adopts a CRLF payload disarmed, with its endings normalised', () => {
+  it.each(['one\r\ntwo\rthree\n', 'one\rtwo\rthree\r'])('preserves line boundaries in read-only text %j', targetText => {
     // The Files tab used to hand a refused payload back as DISARMED — an
     // empty buffer under a notice explaining why it could not be edited,
     // which read as a file with nothing in it. The text is the point.
-    const next = openSides({ ...SIDES_V1, targetText: 'one\r\ntwo\rthree\n', targetSha: 'sha-crlf' })
-    expect(next).toEqual({ armed: false, buffer: 'one\ntwo\nthree\n', baseText: 'one\ntwo\nthree\n', baseSha: 'sha-crlf', conflict: false })
+    const next = openSides({ ...SIDES_V1, targetText, targetSha: 'sha-read-only' })
+    expect(next).toMatchObject({ armed: false, buffer: 'one\ntwo\nthree\n', baseSha: 'sha-read-only', conflict: false })
     expect(isDirty(next)).toBe(false)
   })
 
@@ -266,8 +243,9 @@ describe('armRefusal — why the editor is withheld', () => {
     expect(editableSides(sides)).toBe(false)
   })
 
-  it('names CRLF when the text carries carriage returns', () => {
-    expect(armRefusal({ targetText: 'a\r\nb\r\n', targetSha: 'x' })).toBe('crlf')
+  it('names mixed or legacy CR formats', () => {
+    expect(armRefusal({ targetText: 'a\r\nb\n', targetSha: 'x' })).toBe('mixed')
+    expect(armRefusal({ targetText: 'a\rb', targetSha: 'x' })).toBe('cr')
   })
 
   it('reports the encoding first when a file is both', () => {

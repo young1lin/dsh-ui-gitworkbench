@@ -10,7 +10,8 @@ describe('code snapshots for the conversation draft', () => {
   it('preserves original old/new row numbers when a frozen unified selection is quoted again', () => {
     const doc = Text.of(['old', 'new'])
     const source = { side: 'unified' as const, diffLines: [{ old: 42, new: 0, kind: 'del' }, { old: 0, new: 44, kind: 'add' }] }
-    expect(editorExcerpt(doc, 0, 5, source)).toMatchObject({ text: 'old\nn', side: 'unified', startLine: 42, endLine: 44, diffLines: source.diffLines })
+    expect(editorExcerpt(doc, 0, 5, source)).toMatchObject({ text: 'old\nn', side: 'unified', startLine: 42, endLine: 44,
+      oldRange: [42, 1], newRange: [44, 1], diffLines: source.diffLines })
   })
   it('handles large selections without spreading one argument per backtick run', () => {
     const text = '`x'.repeat(200_000)
@@ -62,5 +63,14 @@ describe('code snapshots for the conversation draft', () => {
     expect(bridge.resolve).not.toHaveBeenCalled()
     input.insertReference.mockReturnValue(false)
     expect(insertExcerpt(bridge, 's1', actions, snapshot)).toBe('changed')
+  })
+  it('labels the two sides separately even when their line numbers diverge', () => {
+    const input = { focus: vi.fn(), insertReference: vi.fn(() => true) }
+    const bridge = { getInput: () => input, resolve: vi.fn() }
+    const actions = { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }), insertText: vi.fn() }
+    const text = excerptText('/repo', { path: 'example.ts' }, { kind: 'working' },
+      { kind: 'selection', side: 'unified', text: 'old\nnew', oldRange: [21, 2], newRange: [12, 1] }, 'Code')
+    expect(insertExcerpt(bridge, 's1', actions, text)).toBe('inserted')
+    expect(input.insertReference).toHaveBeenCalledWith(expect.objectContaining({ label: 'example.ts · Old 21–22 · New 12' }), expect.anything())
   })
 })

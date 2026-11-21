@@ -8,6 +8,15 @@ export interface AnnotationBatch { readonly version: 1; readonly annotations: re
 export interface PendingAnnotation extends Annotation { readonly id: number }
 interface AnnotationState { readonly items: readonly PendingAnnotation[]; readonly editing: PendingAnnotation | null }
 const EMPTY: AnnotationState = { items: [], editing: null }
+export const MAX_ANNOTATIONS = 64
+
+export function annotationItemsForDraft({ items, editing }: AnnotationState): readonly PendingAnnotation[] {
+  if (!editing) return items
+  if (!editing.note.trim()) return []
+  return items.some(item => item.id === editing.id)
+    ? items.map(item => item.id === editing.id ? editing : item)
+    : [...items, editing]
+}
 
 export function serializeAnnotationBatch(batch: AnnotationBatch): string {
   return `\n\`\`\`git-workbench-annotations\n${JSON.stringify(batch, null, 2)}\n\`\`\`\n`
@@ -15,7 +24,7 @@ export function serializeAnnotationBatch(batch: AnnotationBatch): string {
 export function parseAnnotationBatch(text: string): AnnotationBatch | null {
   try {
     const batch = JSON.parse(text) as AnnotationBatch
-    if (batch?.version !== 1 || !Array.isArray(batch.annotations) || !batch.annotations.length || batch.annotations.length > 64) return null
+    if (batch?.version !== 1 || !Array.isArray(batch.annotations) || !batch.annotations.length || batch.annotations.length > MAX_ANNOTATIONS) return null
     if (!batch.annotations.every(item => item && typeof item.note === 'string' && item.note.trim()
       && item.note.length <= 8192 && parseWorkbenchReference(JSON.stringify(item.reference))?.code !== undefined)) return null
     return batch
@@ -56,7 +65,7 @@ export class AnnotationStore {
   private bytes = 0
   private items = 0
   private nextId = 1
-  constructor(private readonly limits = { sessions: 32, items: 64, bytes: 8 * 1024 * 1024 }) {}
+  constructor(private readonly limits = { sessions: 32, items: MAX_ANNOTATIONS, bytes: 8 * 1024 * 1024 }) {}
   get = (sessionId: string): AnnotationState => this.sessions.get(sessionId) ?? EMPTY
   subscribe = (notify: () => void): (() => void) => { this.listeners.add(notify); return () => { this.listeners.delete(notify) } }
   begin(sessionId: string, reference: WorkbenchReference): boolean {
@@ -70,10 +79,10 @@ export class AnnotationStore {
     if (prev.editing) this.set(sessionId, { ...prev, editing: { ...prev.editing, note } })
   }
   save(sessionId: string): boolean {
-    const prev = this.get(sessionId), item = prev.editing
-    if (!item?.note.trim()) return false
-    const at = prev.items.findIndex(value => value.id === item.id), items = [...prev.items]
-    if (at === -1) items.push(item); else items[at] = item
+    const prev = this.get(sessionId)
+    if (!prev.editing) return false
+    const items = annotationItemsForDraft(prev)
+    if (!items.length) return false
     this.set(sessionId, { items, editing: null })
     return true
   }
@@ -87,9 +96,9 @@ export class AnnotationStore {
     const prev = this.get(sessionId)
     this.set(sessionId, { items: prev.items.filter(item => item.id !== id), editing: prev.editing?.id === id ? null : prev.editing })
   }
-  complete(sessionId: string, captured: readonly PendingAnnotation[]): void {
+  complete(sessionId: string, captured: readonly PendingAnnotation[], editing?: PendingAnnotation | null): void {
     const prev = this.get(sessionId), done = new Set(captured)
-    this.set(sessionId, { ...prev, items: prev.items.filter(item => !done.has(item)) })
+    this.set(sessionId, { items: prev.items.filter(item => !done.has(item)), editing: prev.editing === editing ? null : prev.editing })
   }
   size(): { sessions: number; items: number; bytes: number } {
     return { sessions: this.sessions.size, items: this.items, bytes: this.bytes }

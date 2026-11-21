@@ -1,6 +1,7 @@
 import type { WorkbenchReference } from './workbench-reference.ts'
 import type { AnnotationBatch } from './annotations.ts'
 
+/** Passing options explicitly opens a preview without changing a retained editor's selection. */
 export interface ReferenceNavigationOptions { readonly changes?: boolean; readonly line?: number; readonly batch?: AnnotationBatch }
 
 /** Only mounted workbenches subscribe; at most one pending preview per session. */

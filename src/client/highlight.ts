@@ -26,7 +26,7 @@
  * Boot grammars: TypeScript, shell, JSON. Everything else the drawer opens
  * loads lazily.
  */
-import { createHighlighterCoreSync } from 'shiki/core'
+import { createCssVariablesTheme, createHighlighterCoreSync } from 'shiki/core'
 import { createOnigurumaEngine } from 'shiki/engine/oniguruma'
 import langTs from '@shikijs/langs/typescript'
 import langBash from '@shikijs/langs/shellscript'
@@ -49,8 +49,15 @@ type LangModule = { default: typeof langTs }
 
 const LANGS = [langTs, langBash, langJson]
 
+// Resolve both Harness schemes in CSS so a theme flip can reuse tokenized lines.
+const dshTheme = createCssVariablesTheme({
+  name: 'deepseek-harness',
+  variablePrefix: '--gs-shiki-',
+  fontStyle: true,
+})
+
 const THEMES = [
-  githubDark, githubLight, darkPlus, lightPlus,
+  dshTheme, githubDark, githubLight, darkPlus, lightPlus,
   oneDarkPro, oneLight, solarizedDark, solarizedLight,
   nord, synthwave84,
 ]
@@ -103,6 +110,8 @@ const LANG_ALIASES = new Map<string, string>([
 
 /** Drawer `data-gs-theme` → a loaded Shiki theme name. */
 const PALETTE_THEMES: Record<string, string> = {
+  'dsh-dark': 'deepseek-harness',
+  'dsh-light': 'deepseek-harness',
   'github-dark': 'github-dark-default',
   'github-light': 'github-light-default',
   'vscode-dark': 'dark-plus',

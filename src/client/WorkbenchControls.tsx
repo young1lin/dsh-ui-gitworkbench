@@ -1,11 +1,13 @@
 import { useWorkbenchVisible } from './workbench-visibility.ts'
-import { useEffect, useRef, useState, type Dispatch, type ReactNode, type Ref, type SetStateAction } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type Ref, type SetStateAction } from 'react'
 
 import {
   COLOR_MODES, STYLE_BLUR_MAX, STYLE_SCOPES, THEME_FAMILIES, entryFor,
   type ColorMode, type StyleEntry, type StyleScope, type StyleSettings, type ThemeFamily,
 } from './themes.ts'
 import type { DiscardPreview } from './discard-flow.ts'
+import type { FolderDiscardPlan } from '../discard-folder.ts'
+import { useRowWindow } from './use-row-window.ts'
 import { samePath, splitPath } from './worktree-view.ts'
 import { BUSY_DELAY_MS, BUSY_HOLD_MS, holdRemaining, quietlyDisabled } from './op-feedback.ts'
 import { ChromeGlyph } from './ChromeGlyph.tsx'
@@ -34,11 +36,12 @@ const IMAGE_MAX_BYTES = 3_000_000
  * drawer with nothing behind it, and a checkbox whose whole function is to
  * switch off the last guard is a feature that eventually gets clicked.
  */
-export function DiscardConfirm({ t, body, onCancel, onConfirm }: {
+export function DiscardConfirm({ t, body, onCancel, onConfirm, disabled = false }: {
   t: Translate
-  body: string
+  body: ReactNode
   onCancel: () => void
   onConfirm: () => void
+  disabled?: boolean
 }): ReactNode {
   const visible = useWorkbenchVisible()
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -71,11 +74,32 @@ export function DiscardConfirm({ t, body, onCancel, onConfirm }: {
         <div className={css.confirmBody}>{body}</div>
         <div className={css.confirmActions}>
           <button ref={cancelRef} type="button" className={css.btn} onClick={onCancel}>{t('discardCancel')}</button>
-          <button type="button" className={`${css.btn} ${css.btnDanger}`} onClick={onConfirm}>{t('discardConfirm')}</button>
+          <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={disabled} onClick={onConfirm}>{t('discardConfirm')}</button>
         </div>
       </div>
     </div>
   )
+}
+
+export function FolderDiscardContents({ t, folder, plan }: { t: Translate; folder: string; plan: FolderDiscardPlan }): ReactNode {
+  const list = useRef<HTMLDivElement>(null)
+  const win = useRowWindow(list, plan.files.length, plan.token)
+  const deleted = useMemo(() => plan.files.filter(file => file.effect === 'delete').length, [plan.files])
+  return <>
+    <div>{t('discardFolderBody', { path: folder, count: plan.files.length })}</div>
+    {deleted > 0 ? <div className={css.discardFolderWarning}>{t('discardFolderDeleteWarning', { count: deleted })}</div> : null}
+    <div ref={list} className={css.discardFolderList} tabIndex={0} role="list" aria-label={t('discardFolderFiles')}>
+      <div style={{ height: win.padTop }} aria-hidden="true" />
+      {plan.files.slice(win.start, win.end).map(file => {
+        const path = file.previousPath ? `${file.path} → ${file.previousPath}` : file.path
+        return <div key={file.path} role="listitem" className={css.discardFolderRow} title={path}>
+          <span>{t(file.effect === 'delete' ? 'discardFolderDeleteFile' : file.effect === 'unrename' ? 'discardFolderRenameFile' : 'discardFolderRestoreFile')}</span>
+          <code>{path}</code>
+        </div>
+      })}
+      <div style={{ height: win.padBottom }} aria-hidden="true" />
+    </div>
+  </>
 }
 
 /**

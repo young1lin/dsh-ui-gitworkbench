@@ -228,6 +228,16 @@
   font-size: var(--gs-t-dense); line-height: 1.55;
   overflow-wrap: anywhere;
 }
+.discardFolderWarning { color: var(--gs-del); }
+.discardFolderList {
+  max-height: min(36vh, 260px); overflow: auto; margin-top: 8px;
+  border: 1px solid var(--gs-border-soft); border-radius: var(--gs-r-control);
+}
+.discardFolderRow {
+  display: flex; gap: 8px; min-height: 20px; line-height: 20px; padding: 0 7px;
+  white-space: nowrap;
+}
+.discardFolderRow > code { overflow: hidden; text-overflow: ellipsis; }
 /* Cancel first in the DOM so it takes focus and the Tab order starts on the
    harmless answer; `row-reverse` puts the destructive one where the eye ends. */
 .confirmActions { display: flex; flex-direction: row-reverse; gap: 8px; margin-top: 2px; }
