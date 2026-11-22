@@ -2,7 +2,23 @@
 
 User-facing changes, newest first. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows SemVer.
 
-## [0.1.26] - Unreleased
+## [0.1.27] - 2026-11-22
+
+### Added
+
+- **File-event workbench refresh.** The host watches real writes and Git metadata through @parcel/watcher Windows prebuilds instead of timers: nothing queries Git while idle, and changes made by a terminal, an external editor or a subagent reach the session header and drawer immediately. Multiple tabs and browsers over one repository share a single batched read; first subscription, reconnects, worktree renames and event storms re-verify the whole tree, watcher failures remount with bounded retry, and filesystems without notifications fall back to window focus and manual refresh.
+- **History and branch navigation.** A commit's changed files sit next to the log so readers choose which diff to open. Complete branch and worktree names copy straight from their labels; branches held by another worktree keep checkout disabled and show the worktree holding them. Branch search reaches beyond the recent list, and the session header lets readers choose which parts of long names fit.
+- **Deferred diffs.** Revision file lists stay responsive by fetching patches only when a file opens, and failed history or compare reads retry. Across 12 paired Windows runs the median Git metadata batch fell from 86.4 ms to 63.1 ms with 658,959 bytes of patch output deferred; CI and the publish flow exercise the installed Windows package.
+
+### Fixed
+
+- **Preserved editor and repository state.** Saved diffs anchor to Git objects and buffer synchronization stays out of undo history, preserving line endings and reference coordinates; the selected file stays current while navigating the dock, and sent messages keep the source of annotations and references. Folder rollback defends against concurrent index changes and detects HEAD moves before touching more files; failed sync reads retry, and an older host without a newly installed endpoint shows the restart prompt. Comparison diffs show authorship, and the host palette and configurable session labels integrate.
+
+### Upgrade
+
+- Host and client must upgrade together. For local verification run `npm pack`, install with `dsh plugin --profile web add <local-package.tgz>`, then restart dsh web and hard-refresh the browser.
+
+## [0.1.26] - 2026-11-17
 
 ### Added
 
