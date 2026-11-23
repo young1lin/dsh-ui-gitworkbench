@@ -9,9 +9,14 @@
  *
  * Two rules hold throughout, because both failures are silent:
  *
- *   - Every pathspec goes after `--`, and is checked for a leading dash on top
- *     of that. A file may legitimately be named `-f`, and passed positionally
- *     it becomes an option instead of a path.
+ *   - Every pathspec goes after `--` and runs under `--literal-pathspecs`, and
+ *     is held to the traversal rule ({@link isSafeFsRelativePath}) and nothing
+ *     more. A file may legitimately be named `-f` or `[x].txt`: after `--` git
+ *     reads the first neither as an option nor the second as a pattern, and
+ *     git's own status output names such files, so the drawer has to be able
+ *     to stage and roll them back. The dash rule ({@link isSafePathArg}) is
+ *     for the arguments with no separator to hide behind: branch and remote
+ *     names.
  *   - Nothing here builds a destructive command. There is no `--force`, no
  *     `reset --hard`, no `clean`. The one action that does lose work — rolling
  *     one file back — lives in `discard-ops.ts` instead, behind the
@@ -48,38 +53,81 @@ export const NON_INTERACTIVE_ENV: Readonly<Record<string, string>> = {
 export const NETWORK_GRACE_MS = 120_000
 
 /**
- * Whether a string is safe to hand git as a pathspec.
- * @param path - repository-relative path from the client.
+ * The dash rule: whether a string is safe to hand git as a POSITIONAL argument
+ * that is not a pathspec — a branch or remote name, which has no `--` to end
+ * option parsing before it. A pathspec after `--` is held to
+ * {@link isSafeFsRelativePath} instead: the separator already keeps git from
+ * reading it as an option, and git's own status output names files that
+ * start with `-`.
+ * @param path - a branch or remote name from the client.
  * @returns false for an empty string or anything git would read as an option.
  */
 export function isSafePathArg(path: string): boolean {
   return typeof path === 'string' && path.length > 0 && !path.startsWith('-')
 }
 
+/**
+ * The traversal rule: whether a repo-relative path is free of the spellings
+ * that leave the root, with no option-injection rejection.
+ *
+ * A leading dash is inert here — nothing that consumes this check's result is
+ * an argument list without `--` in front of it, and git's own output names
+ * files that start with one. It is the check for every pathspec after `--`
+ * under `--literal-pathspecs` and for every path headed for the filesystem
+ * ({@link resolveInside} re-checks the RESOLVED form on top of it). Rejected:
+ * NUL bytes, absolute paths (POSIX and Windows), drive letters, UNC prefixes,
+ * and any `..` segment, including one buried mid-path.
+ * @param path - repo-relative path from git output, from the client, or from an
+ *              already-checked caller.
+ */
+export function isSafeFsRelativePath(path: string): boolean {
+  if (typeof path !== 'string' || path.length === 0) return false
+  if (path.includes('\0')) return false
+  // Windows accepts both separators, so normalise before splitting or
+  // a\..\..\b walks out through a check that only knew about /.
+  const unified = path.replace(/\\/g, '/')
+  if (unified.startsWith('/')) return false
+  if (/^[A-Za-z]:/.test(unified)) return false
+  if (unified.startsWith('//')) return false
+  return !unified.split('/').includes('..')
+}
+
+/**
+ * Validate the pathspecs of one git call.
+ *
+ * The traversal rule, not the dash rule: every builder here places its
+ * pathspecs after `--` under `--literal-pathspecs`, so git compares them to
+ * names byte for byte and reads none of them as an option or a pattern.
+ * @throws if the list is empty or a path is not a safe repo-relative path.
+ */
 function checkedPaths(paths: readonly string[]): string[] {
   if (paths.length === 0) throw new Error('no paths given')
   for (const path of paths) {
-    if (!isSafePathArg(path)) throw new Error(`unsafe path argument: ${JSON.stringify(path)}`)
+    if (!isSafeFsRelativePath(path)) throw new Error(`unsafe path argument: ${JSON.stringify(path)}`)
   }
   return [...paths]
 }
 
+/** Every pathspec-carrying argv runs under this: a name is bytes, never a pattern. */
+const LITERAL_PATHSPECS = '--literal-pathspecs'
+
 /**
  * @param paths - repository-relative paths to stage.
- * @returns argv for `git`, paths separated by `--`.
+ * @returns argv for `git`, literal pathspecs separated by `--`.
  */
 export function stageArgv(paths: readonly string[]): string[] {
-  return ['add', '--', ...checkedPaths(paths)]
+  return [LITERAL_PATHSPECS, 'add', '--', ...checkedPaths(paths)]
 }
 
 /**
  * @param paths - repository-relative paths to remove from the index.
- * @returns argv for `git`. `restore --staged` leaves the working tree alone;
- *          `reset` would too, but `restore` cannot be confused with the
- *          destructive spellings of the same verb.
+ * @returns argv for `git`, literal pathspecs separated by `--`. `restore
+ *          --staged` leaves the working tree alone; `reset` would too, but
+ *          `restore` cannot be confused with the destructive spellings of the
+ *          same verb.
  */
 export function unstageArgv(paths: readonly string[]): string[] {
-  return ['restore', '--staged', '--', ...checkedPaths(paths)]
+  return [LITERAL_PATHSPECS, 'restore', '--staged', '--', ...checkedPaths(paths)]
 }
 
 /**

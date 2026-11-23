@@ -195,11 +195,11 @@ export function apply(ctx) {
 
 ### 2.5 写操作：暂存 / 提交 / 同步 / 撤回（`src/git-ops.ts` + `src/discard-ops.ts` + 宿主 9 个 `@Remote`）
 
-- **勾选就是 git 调用**：勾一个文件＝`git add -- <path>`，取消＝`git restore --staged -- <path>`，立即生效。argv 全部数组构造（无 shell，引号不是攻击面），路径一律放 `--` 之后并拒绝前导 `-`（文件可以合法叫 `-f`，位置参数传进去就成了选项）；全库没有 `--force`/`reset --hard`/`clean` 任何拼写——丢提交类操作需要的是专门的确认设计，不是碰巧排在旁边的按钮。
+- **勾选就是 git 调用**：勾一个文件＝`git --literal-pathspecs add -- <path>`，取消＝`git --literal-pathspecs restore --staged -- <path>`，立即生效。argv 全部数组构造（无 shell，引号不是攻击面）。pathspec 规则：一律放在 `--` 之后、以 `--literal-pathspecs` 运行，只做越界检查（`isSafeFsRelativePath`：拒绝绝对路径 / 盘符 / UNC / `..` / NUL），**不**拒绝前导 `-`——`-da.ts`、`-diff.txt` 是 git 自己的 status 会列出的合法文件名，`--` 保证它们不被读成选项，literal 模式保证 `[x].txt` 这类名字不被当成通配符连累邻居（§6.32）。「拒绝前导 `-`」（`isSafePathArg`）只用于没有 `--` 可挡的位置参数：分支名、remote 名（`pushArgv` / `switchArgv`）；全库没有 `--force`/`reset --hard`/`clean` 任何拼写——丢提交类操作需要的是专门的确认设计，不是碰巧排在旁边的按钮。
 - **点击即显、不丢点击**：勾选走乐观更新 + 队列（`stage-tree.ts` 的 `nextBatch` 按动作聚批，一次 drain 只发一个 Git 调用），120ms 内连点两下都会入队生效；状态回包经 `settledTicks` 对账后落定。
 - **提交**：`commit(worktreePath, message, amend, signal)`——消息整段作一个 argv 元素传 `-m`（多行 body 是常态，拆分才是风险），绝不 `-a`：面板有自己的暂存区，全量扫进去等于让分区变成摆设。
 - **同步**：`syncStatus` 读取当前符号引用、upstream 和远端配置，不扫描工作树。Ahead、behind 和 upstream 来自 Git 引用的跟踪信息。`fetch --prune` 删除过期远端引用。`pull --ff-only/--rebase/--no-rebase` 由按钮显式指定模式。`push` 在没有 upstream 时用 `--set-upstream origin <branch>`，被拒时可归类为 `diverged`。
-- **单文件撤回（IDEA 的 Rollback）**：`discardPlan` / `discardFile`，计划推导在 `src/discard-ops.ts`（纯函数）。语义与 IDEA 一致：**不问暂存与否**，索引与工作区一起回退——改过的还原、未提交过的删除、误删的找回、改名撤销。计划由 host 用**全树** `git status` 现场推导（git 靠「一删一增」配对才认出改名，带单文件 pathspec 的 status 只看到一半，会把「撤销改名」错读成「还原一个 + 删掉另一个」，见 §6.16）；弹窗措辞来自推导出的后果（找回已删文件是纯收益，不弹窗）；执行前重推一遍并核对后果一致，文件变了就什么都不做。危险拼法禁令同上且更严：只有 `git restore` 加单个 pathspec（`--` 之后），删除走文件系统但拒绝绝对路径 / 盘符 / UNC / `..` 并按解析后路径复查在工作区内——`tests/discard-ops.test.ts` 扫描本模块可产出的每条计划守这条线。
+- **单文件撤回（IDEA 的 Rollback）**：`discardPlan` / `discardFile`，计划推导在 `src/discard-ops.ts`（纯函数）。语义与 IDEA 一致：**不问暂存与否**，索引与工作区一起回退——改过的还原、未提交过的删除、误删的找回、改名撤销。计划由 host 用**全树** `git status` 现场推导（git 靠「一删一增」配对才认出改名，带单文件 pathspec 的 status 只看到一半，会把「撤销改名」错读成「还原一个 + 删掉另一个」，见 §6.16）；弹窗措辞来自推导出的后果（找回已删文件是纯收益，不弹窗）；执行前重推一遍并核对后果一致，文件变了就什么都不做。危险拼法禁令同上且更严：只有 `git restore` 加单个 pathspec（`--` 之后、`--literal-pathspecs` 之下——`planFor` 的 `literal` 开关记录的就是这个前提，`-` 开头的文件照常回滚），删除走文件系统但拒绝绝对路径 / 盘符 / UNC / `..` 并按解析后路径复查在工作区内——`tests/discard-ops.test.ts` 扫描本模块可产出的每条计划守这条线，`tests/discard.git.test.ts` 用真 git 证明 `-diff.txt` 的还原 / 删除 / 找回 / 撤销改名与 `[x].txt` 不连累邻居。
 - **文件夹撤回**：在 Changes 的目录行打开撤回清单，一次确认目录内的改动，包括被筛选隐藏的文件。清单逐项标明还原、删除或撤销改名。宿主执行前重新核对清单和文件状态，确认后出现变化时要求重新预览。忽略文件保留，子模块与嵌套仓库应在各自的工作树中处理。
 - **失败要说人话**：`classifyFailure` 把 stderr/exit 归类为 auth / no-upstream / diverged / conflict / nothing-to-commit / dirty，原始文本随行返回——归类是提示，不替代证据。子进程环境关掉全部凭据提示（`GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、askpass 置空）：`stdin:'ignore'` 不会把交互提示变成错误，只会变成没人能回答的等待，而那等待挂在宿主进程里——一个过期的 token 就能挂死整个插件 30s。
 
@@ -573,6 +573,11 @@ Harness 的 `.titleCluster` 用 `overflow: clip` 加 `mask-image` 裁剪并渐�
 
 选区手势仅记录坐标，`CodeEditor` 向工具栏报告选区可用状态并提供延迟截取函数，显式添加时才截取选区或当前块；DOM 端点只在对应代码单元内计量，排除行号与操作按钮，CR 显示标记按一个源字符计算。CodeMirror 使用 `doc.lineAt` 和 `sliceString`，不在选区按键路径遍历整份文档。`code-excerpt`、`code-selection-dom`、`workbench-dock` 与 `file-actions` 测试覆盖坐标、快照、输入事务和保留标签的生命周期；DOM 测试依赖只在开发期安装。
 
+### 6.32 「拒绝前导 `-`」不能套在 `--` 之后的 pathspec 上
+
+仓库里出现 `-da.ts`、`-diff.txt` 这类文件（把输出重定向到 `-diff.txt` 就会有），抽屉对它点回滚、勾选暂存，报 `unsafe path argument: "-diff.txt"`。git 没有问题：`git restore --source=HEAD --staged --worktree -- -diff.txt` 本身 exit 0。拦下它的是宿主在 spawn 之前的 `isSafePathArg`（`!path.startsWith('-')`）——凡把它套在 `--` 之后的 pathspec 上，`-` 开头的文件就在 git 看到之前被拒，而 git 自己的 status 明明列着它。
+
+规则分两层，各管一件事：`--` 负责「不被读成选项」，`--literal-pathspecs` 负责「不被读成通配符」——git 对 pathspec 先按字面再按通配匹配，`[x].txt` 作为 pattern 也命中 `x.txt`，两者一起被回滚（`tests/discard.git.test.ts` 把这个反事实钉住了）。`--` 之后的 pathspec 只做越界检查（`isSafeFsRelativePath`），不做 `-` 检查；`isSafePathArg` 只给没有 `--` 可挡的位置参数用：分支名、remote 名（`pushArgv` / `switchArgv`）。写侧的 stage / unstage / 单文件回滚 / 文件夹回滚都按此规则，`tests/host-rooted-paths.test.ts` 以文本扫描守着 `index.ts` 里 `planDiscard` 与 `discardFile` 的接线（`planFromStatus(..., true)` 与 `--literal-pathspecs` 缺一即红，测试内含自身的突变检查）。读侧 `fileSides` / `blame` / `fileImage` / `revImage` 与编辑侧 `writeChecked` / `applyBlocks` 仍套着 `isSafePathArg` / `isSafeRelativePath`，`-` 开头的文件在这些入口仍被拒；改法相同。
 
 ## 7. dsh 仓库里的关键参考文件（去哪里抄）
 

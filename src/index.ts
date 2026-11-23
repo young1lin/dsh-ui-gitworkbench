@@ -69,13 +69,13 @@ import { CommitPayloadCache, cacheKey } from './commit-cache.js'
 import {
   NETWORK_GRACE_MS, NON_INTERACTIVE_ENV, capBranches, capStderr, classifyFailure,
   commitArgv, countBufferLines, decodesAsUtf8, fetchArgv, isBinaryPrefix, isNoMergeBaseError,
-  isSafePathArg, parseNameStatus, parseNumstat, parseStatus, parseTracking,
+  isSafeFsRelativePath, isSafePathArg, parseNameStatus, parseNumstat, parseStatus, parseTracking,
   pullArgv, pushArgv, pushRemote, remoteOnlyBranches, stageArgv, stageStateOf, switchArgv, syncStatusOf, unstageArgv,
   type GitFile, type GitFileStatus, type MutableGitFile,
   type OpFailure, type PullMode, type Tracking,
 } from './git-ops.js'
 import {
-  isSafeFsRelativePath, isSafeRelativePath, planFromStatus,
+  isSafeRelativePath, planFromStatus,
   type DiscardEffect, type DiscardPlan,
 } from './discard-ops.js'
 import { previewFolderDiscard, runFolderDiscard, type FolderDiscardAnswer } from './discard-folder.js'
@@ -2001,7 +2001,10 @@ export class GitWorkbenchService extends TypertRemoteService {
 
     for (const step of plan.steps) {
       if (step.kind === 'git') {
-        const result = await this.git(root, step.argv, signal)
+        // Literal pathspecs, the condition `planDiscard` plans under: the
+        // pathspec after `--` is compared to names byte for byte, so a
+        // leading dash or a glob character in a name is just a character.
+        const result = await this.git(root, ['--literal-pathspecs', ...step.argv], signal)
         const failure = classifyFailure(result.exitCode, result.stderr, result.stdout)
         if (failure !== null) {
           return { ok: false, failure, error: (result.stderr || result.stdout).trim().slice(-1000) }
@@ -2026,7 +2029,10 @@ export class GitWorkbenchService extends TypertRemoteService {
    * other" where the truth is "undo the rename".
    */
   private async planDiscard(root: string, path: string, signal: AbortSignal): Promise<DiscardPlan | null> {
-    if (typeof path !== 'string' || !isSafePathArg(path)) {
+    // The traversal rule, not the dash rule: every git step of the plan runs
+    // after `--` under `--literal-pathspecs` (see `discardFile`), so a file
+    // git names `-diff.txt` is planned for like any other.
+    if (typeof path !== 'string' || !isSafeFsRelativePath(path)) {
       throw new Error(`unsafe path argument: ${JSON.stringify(path)}`)
     }
     // Runs at the repository root the caller resolved: the plan's paths
@@ -2036,7 +2042,7 @@ export class GitWorkbenchService extends TypertRemoteService {
     if (status.exitCode !== 0) {
       throw new Error((status.stderr || status.stdout).trim().slice(-1000) || 'git status failed')
     }
-    return planFromStatus(status.stdout, path)
+    return planFromStatus(status.stdout, path, true)
   }
 
   /** Preview the individual file effects under a folder. */

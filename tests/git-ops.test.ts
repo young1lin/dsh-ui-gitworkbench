@@ -15,6 +15,7 @@ import {
   classifyFailure,
   commitArgv,
   fetchArgv,
+  isSafeFsRelativePath,
   isSafePathArg,
   parseTracking,
   pullArgv,
@@ -28,19 +29,20 @@ import {
 } from '../src/git-ops.ts'
 
 describe('path arguments', () => {
-  it('rejects a path git would read as a flag', () => {
-    // A file really can be named "-f". Passed positionally it would silently
-    // become an option; every builder puts paths after `--`, and this is the
-    // second lock on the same door.
-    expect(isSafePathArg('src/index.ts')).toBe(true)
+  it('the dash rule is for a positional argument with no separator: a branch or remote name', () => {
+    // A file really can be named "-f". Handed to git BEFORE any `--` it would
+    // silently become an option, which is why `pushArgv` and `switchArgv`
+    // refuse it. A pathspec after `--` is checked by `isSafeFsRelativePath`
+    // instead and may legitimately start with a dash.
+    expect(isSafePathArg('main')).toBe(true)
     expect(isSafePathArg('-f')).toBe(false)
     expect(isSafePathArg('--force')).toBe(false)
     expect(isSafePathArg('')).toBe(false)
   })
 
-  it('puts every path after the -- separator', () => {
-    expect(stageArgv(['a.ts', 'b.ts'])).toEqual(['add', '--', 'a.ts', 'b.ts'])
-    expect(unstageArgv(['a.ts'])).toEqual(['restore', '--staged', '--', 'a.ts'])
+  it('puts every path after the -- separator, under literal pathspecs', () => {
+    expect(stageArgv(['a.ts', 'b.ts'])).toEqual(['--literal-pathspecs', 'add', '--', 'a.ts', 'b.ts'])
+    expect(unstageArgv(['a.ts'])).toEqual(['--literal-pathspecs', 'restore', '--staged', '--', 'a.ts'])
   })
 
   it('refuses to build a command with no paths', () => {
@@ -50,8 +52,25 @@ describe('path arguments', () => {
     expect(() => unstageArgv([])).toThrow(/no paths/i)
   })
 
-  it('refuses a flag-shaped path', () => {
-    expect(() => stageArgv(['--force'])).toThrow(/unsafe path/i)
+  it('stages a dash-leading name as the file it is', () => {
+    // git's own status lists `?? -da.ts`. After `--` under
+    // `--literal-pathspecs` git compares the name byte for byte, so the dash
+    // is a character; tests/discard.git.test.ts proves it against real git.
+    expect(stageArgv(['-da.ts', 'sub/-leading.ts']))
+      .toEqual(['--literal-pathspecs', 'add', '--', '-da.ts', 'sub/-leading.ts'])
+    expect(unstageArgv(['-da.ts'])).toEqual(['--literal-pathspecs', 'restore', '--staged', '--', '-da.ts'])
+    // A file literally named "--force" is a file: after the separator it is a
+    // pathspec, never an option.
+    expect(isSafeFsRelativePath('--force')).toBe(true)
+    expect(stageArgv(['--force'])).toEqual(['--literal-pathspecs', 'add', '--', '--force'])
+  })
+
+  it('refuses a path that leaves the repository', () => {
+    for (const path of ['../x', 'a/../../x', 'a\\..\\b', '/etc/passwd', 'C:/Windows/x', '//server/x', 'a\0b', '']) {
+      expect(isSafeFsRelativePath(path), path).toBe(false)
+      expect(() => stageArgv([path]), path).toThrow(/unsafe path/i)
+      expect(() => unstageArgv([path]), path).toThrow(/unsafe path/i)
+    }
   })
 })
 

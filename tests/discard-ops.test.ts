@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { isSafeFsRelativePath, isSafeRelativePath, planFor, planFromStatus, type DiscardPlan, type DiscardStep } from '../src/discard-ops.ts'
+import { isSafeFsRelativePath } from '../src/git-ops.ts'
+import { isSafeRelativePath, planFor, planFromStatus, type DiscardPlan, type DiscardStep } from '../src/discard-ops.ts'
 
 /** Every porcelain pair this feature can be asked about, with a plausible path. */
 const EVERY_CASE: readonly (readonly [string, string, string?])[] = [
@@ -118,10 +119,54 @@ describe('planFor — safety', () => {
     }
   })
 
-  it('a path that reads as an option is refused', () => {
+  it('a path that reads as an option is refused, for a caller that does not run literal', () => {
     expect(() => planFor('??', '-rf')).toThrow(/unsafe path/)
     expect(() => planFor(' M', '--all')).toThrow(/unsafe path/)
     expect(() => planFor('??', '')).toThrow(/unsafe path/)
+  })
+
+  it('under literal pathspecs a dash-leading name plans like any other, traversal still refused', () => {
+    expect(planFor('??', '-da.ts', undefined, true)!.steps).toEqual([{ kind: 'delete', path: '-da.ts' }])
+    expect(gitSteps(planFor(' M', '-diff.txt', undefined, true)!))
+      .toEqual([['restore', '--source=HEAD', '--staged', '--worktree', '--', '-diff.txt']])
+    expect(planFor('R ', '-renamed.ts', '-old.ts', true)!.steps).toEqual([
+      { kind: 'git', argv: ['restore', '--source=HEAD', '--staged', '--worktree', '--', '-old.ts'] },
+      { kind: 'git', argv: ['restore', '--staged', '--', '-renamed.ts'] },
+      { kind: 'delete', path: '-renamed.ts' },
+    ])
+    for (const path of ['../outside.txt', 'a/../../x', '/etc/passwd', 'C:/x', 'a\\..\\b', 'a\0b', '']) {
+      expect(() => planFor('??', path, undefined, true), path).toThrow(/unsafe path/)
+      expect(() => planFor('A ', path, undefined, true), path).toThrow(/unsafe path/)
+    }
+  })
+
+  it('a literal plan keeps every word git could read as an option before the -- separator', () => {
+    // The property the dash rule stood in for. Under literal mode the one
+    // pathspec after `--` may START with a dash, because git stops parsing
+    // options at the separator; nothing before it may be anything but a
+    // restore spelling, and a delete step stays on a safe relative path.
+    const SPELLINGS = new Set(['restore', '--source=HEAD', '--staged', '--worktree'])
+    const cases: readonly (readonly [string, string, string?])[] = [
+      ['??', '-da.ts'], ['!!', '-ignored.log'], ['A ', '-added.ts'], ['AM', '-both.ts'],
+      [' M', '-diff.txt'], ['M ', '-staged.txt'], ['MM', '-mm.ts'], ['T ', '-type.ts'],
+      [' D', '-gone.txt'], ['D ', '-staged-gone.txt'], ['R ', '-renamed.ts', '-old.ts'],
+    ]
+    for (const [xy, path, prev] of cases) {
+      const plan = planFor(xy, path, prev, true)
+      expect(plan, `${xy} ${path}`).not.toBe(null)
+      for (const argv of gitSteps(plan!)) {
+        expect(argv[0]).toBe('restore')
+        const separator = argv.indexOf('--')
+        expect(separator, argv.join(' ')).toBeGreaterThan(0)
+        for (const arg of argv.slice(0, separator)) expect(SPELLINGS.has(arg), `${arg} in ${argv.join(' ')}`).toBe(true)
+        const [only, ...rest] = argv.slice(separator + 1)
+        expect(rest, argv.join(' ')).toEqual([])
+        expect([path, prev], argv.join(' ')).toContain(only)
+      }
+      for (const step of plan!.steps) {
+        if (step.kind === 'delete') expect(isSafeFsRelativePath(step.path), step.path).toBe(true)
+      }
+    }
   })
 })
 
@@ -133,8 +178,9 @@ describe('isSafeFsRelativePath', () => {
   })
 
   it('accepts dash-leading names the filesystem half has no reason to refuse', () => {
-    // git output names such files; only argv builders need the dash rule,
-    // and isSafeRelativePath keeps it for the flows that also spawn git.
+    // git output names such files. The dash rule is for an argument with no
+    // `--` in front of it (a branch or remote name), and isSafeRelativePath
+    // keeps it for a plan whose git steps run without literal pathspecs.
     for (const path of ['-rf', '--output=x', '-wt-err.txt', 'sub/-leading.ts']) {
       expect(isSafeFsRelativePath(path), path).toBe(true)
     }
@@ -233,7 +279,31 @@ describe('planFromStatus', () => {
     expect(planFromStatus(REPORT, 'main...origin/main')).toBe(null)
   })
 
-  it('refuses an option-lookalike before scanning', () => {
+  it('refuses an option-lookalike before scanning, for a caller that does not run literal', () => {
     expect(() => planFromStatus(REPORT, '--force')).toThrow(/unsafe path/)
+    expect(() => planFromStatus(REPORT, '-diff.txt')).toThrow(/unsafe path/)
+  })
+
+  it('plans for a dash-leading name exactly as git prints it, under literal pathspecs', () => {
+    const report = [
+      '## main...origin/main',
+      ' M -diff.txt',
+      'A  -added.ts',
+      'R  old.ts -> -renamed.ts',
+      '?? -da.ts',
+    ].join('\n')
+    expect(planFromStatus(report, '-diff.txt', true)!.effect).toBe('restore')
+    expect(planFromStatus(report, '-added.ts', true)!.effect).toBe('delete')
+    expect(planFromStatus(report, '-da.ts', true)!.steps).toEqual([{ kind: 'delete', path: '-da.ts' }])
+    const renamed = planFromStatus(report, '-renamed.ts', true)!
+    expect(renamed.effect).toBe('unrename')
+    expect(renamed.previousPath).toBe('old.ts')
+  })
+
+  it('a literal lookup still refuses traversal and blanks, and a clean name plans nothing', () => {
+    for (const path of ['../x', 'a/../../x', '/etc/passwd', 'C:/x', 'a\\..\\b', 'a\0b', '']) {
+      expect(() => planFromStatus(REPORT, path, true), path).toThrow(/unsafe path/)
+    }
+    expect(planFromStatus(REPORT, '-diff.txt', true)).toBe(null)
   })
 })

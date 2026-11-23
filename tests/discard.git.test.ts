@@ -1,0 +1,170 @@
+/**
+ * The single-file roll-back against real git, for the names the pathspec rules
+ * exist about.
+ *
+ * `discardFile` lives in `index.ts`, which vitest cannot load, so this drives
+ * the parts it is made of exactly as it drives them: the whole-tree porcelain
+ * report goes through `planFromStatus(..., true)`, each git step runs as
+ * `git --literal-pathspecs <argv>`, each delete step through
+ * `removePathInside`. What it pins is the empirical claim the literal mode
+ * rests on — git stages, restores and unstages a name that starts with `-` or
+ * carries a glob character, and touches nothing else, when and only when
+ * nothing reads that name as syntax.
+ */
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { planFromStatus } from '../src/discard-ops.ts'
+import { removePathInside } from '../src/fs-remove.ts'
+import { stageArgv, unstageArgv } from '../src/git-ops.ts'
+import { ISOLATED_GIT_ENV } from './git-env.ts'
+
+let repo: string
+
+function runGit(argv: readonly string[]): { exitCode: number; stdout: string; stderr: string } {
+  const result = spawnSync('git', [...argv], {
+    cwd: repo, env: ISOLATED_GIT_ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  return { exitCode: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+}
+
+function git(...argv: string[]): string {
+  const result = runGit(argv)
+  if (result.exitCode !== 0) throw new Error(result.stderr)
+  return result.stdout
+}
+
+/** What `discardFile` does with a path: plan from a fresh whole-tree status, then carry the steps out. */
+async function carryOut(path: string): Promise<string> {
+  const plan = planFromStatus(status(), path, true)
+  if (plan === null) return 'nothing to discard'
+  for (const step of plan.steps) {
+    if (step.kind === 'git') {
+      const result = runGit(['--literal-pathspecs', ...step.argv])
+      if (result.exitCode !== 0) throw new Error(result.stderr)
+    } else {
+      await removePathInside(repo, step.path)
+    }
+  }
+  return plan.effect
+}
+
+const status = () => git('status', '--porcelain=v1', '--untracked-files=all')
+const put = (path: string, contents: string) => writeFile(join(repo, path), contents)
+const get = (path: string) => readFile(join(repo, path), 'utf8')
+
+beforeEach(async () => {
+  repo = await mkdtemp(join(tmpdir(), 'gw-discard-'))
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Fixture Author')
+  git('config', 'user.email', 'fixture@example.invalid')
+  git('config', 'core.autocrlf', 'false')
+})
+
+afterEach(async () => {
+  await rm(repo, { recursive: true, force: true })
+})
+
+describe('single-file roll-back of dash-leading names', () => {
+  it('restores a modified tracked -diff.txt and leaves its neighbour alone', async () => {
+    await put('-diff.txt', 'committed\n')
+    await put('keep.txt', 'committed\n')
+    git('add', '--', '.')
+    git('commit', '-qm', 'initial')
+    await put('-diff.txt', 'edited\n')
+    await put('keep.txt', 'edited\n')
+    expect(status()).toBe(' M -diff.txt\n M keep.txt\n')
+
+    expect(await carryOut('-diff.txt')).toBe('restore')
+    expect(await get('-diff.txt')).toBe('committed\n')
+    expect(await get('keep.txt')).toBe('edited\n')
+  })
+
+  it('deletes an untracked -da.ts and an added-but-uncommitted -staged.ts', async () => {
+    await put('base.txt', 'x\n')
+    git('add', '--', '.')
+    git('commit', '-qm', 'initial')
+    await put('-da.ts', 'export {}\n')
+    await put('-staged.ts', 'export {}\n')
+    expect(runGit(stageArgv(['-staged.ts'])).exitCode).toBe(0)
+    expect(status()).toBe('A  -staged.ts\n?? -da.ts\n')
+
+    expect(await carryOut('-da.ts')).toBe('delete')
+    expect(await carryOut('-staged.ts')).toBe('delete')
+    expect(status()).toBe('')
+  })
+
+  it('recovers a deleted -diff.txt and reverses a rename onto a dash-leading name', async () => {
+    await put('-diff.txt', 'committed\n')
+    await put('old.txt', 'renamed\n')
+    git('add', '--', '.')
+    git('commit', '-qm', 'initial')
+    await rm(join(repo, '-diff.txt'))
+    git('mv', '--', 'old.txt', '-renamed.txt')
+
+    expect(await carryOut('-diff.txt')).toBe('recover')
+    expect(await get('-diff.txt')).toBe('committed\n')
+    expect(await carryOut('-renamed.txt')).toBe('unrename')
+    expect(await get('old.txt')).toBe('renamed\n')
+    expect(status()).toBe('')
+  })
+
+  it('stages and unstages -da.ts through the argv builders', async () => {
+    await put('base.txt', 'x\n')
+    git('add', '--', '.')
+    git('commit', '-qm', 'initial')
+    await put('-da.ts', 'export {}\n')
+
+    expect(runGit(stageArgv(['-da.ts'])).exitCode).toBe(0)
+    expect(status()).toBe('A  -da.ts\n')
+    expect(runGit(unstageArgv(['-da.ts'])).exitCode).toBe(0)
+    expect(status()).toBe('?? -da.ts\n')
+  })
+
+  it('refuses traversal and blanks before anything is spawned', async () => {
+    await put('base.txt', 'x\n')
+    git('add', '--', '.')
+    git('commit', '-qm', 'initial')
+    for (const path of ['../outside.txt', 'a/../../x', '/etc/passwd', 'C:/Windows/win.ini', 'a\0b', '']) {
+      expect(() => planFromStatus(status(), path, true), path).toThrow(/unsafe path/)
+      expect(() => stageArgv([path]), path).toThrow(/unsafe path/)
+      expect(() => unstageArgv([path]), path).toThrow(/unsafe path/)
+    }
+  })
+})
+
+describe('literal pathspecs are the other half of the rule', () => {
+  async function globPair(): Promise<void> {
+    await put('[x].txt', 'committed\n')
+    await put('x.txt', 'committed\n')
+    git('add', '--', '.')
+    git('commit', '-qm', 'initial')
+    await put('[x].txt', 'edited\n')
+    await put('x.txt', 'edited\n')
+  }
+
+  it('[x].txt rolls back as a name and x.txt stays edited', async () => {
+    await globPair()
+    expect(await carryOut('[x].txt')).toBe('restore')
+    expect(await get('[x].txt')).toBe('committed\n')
+    expect(await get('x.txt')).toBe('edited\n')
+  })
+
+  it('without the flag the same argv also restores the neighbour [x] names as a pattern', async () => {
+    // git matches a pathspec literally OR as a wildcard, so `[x].txt` as a
+    // pattern names `x.txt` as well: the neighbour goes back to HEAD with it.
+    // That collateral is what `--literal-pathspecs` exists for — pinned here
+    // so the flag is never dropped as "unnecessary" for a name with no dash.
+    await globPair()
+    const plan = planFromStatus(status(), '[x].txt', true)!
+    for (const step of plan.steps) {
+      if (step.kind === 'git') expect(runGit(step.argv).exitCode).toBe(0)
+    }
+    expect(await get('[x].txt')).toBe('committed\n')
+    expect(await get('x.txt')).toBe('committed\n')
+  })
+})

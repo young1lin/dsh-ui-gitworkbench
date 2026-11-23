@@ -24,7 +24,7 @@
 
 import { resolve, sep } from 'node:path'
 
-import { isSafeFsRelativePath } from './discard-ops.js'
+import { isSafeFsRelativePath } from './git-ops.js'
 
 /**
  * Resolve a repo-relative path against the worktree root, refusing to leave it.
@@ -39,8 +39,9 @@ import { isSafeFsRelativePath } from './discard-ops.js'
  * A dash-leading path passes: this is a lexical resolve for the filesystem
  * only, never an argument list, and git's own output names such files — one
  * repo with an untracked '-wt-err.txt' made every stats read throw and the
- * header chip fall back to '(no branch)'. The RPCs that DO hand a path to git
- * reject dashes at their own boundary and separate pathspecs with '--'.
+ * header chip fall back to '(no branch)'. The RPCs that hand git a path as a
+ * bare positional argument (a branch or remote name) reject dashes at their
+ * own boundary; pathspecs go after '--' under '--literal-pathspecs'.
  *
  * @param root - the worktree directory, absolute.
  * @param relative - repo-relative path from the client or from git's output.

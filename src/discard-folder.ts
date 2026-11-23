@@ -4,7 +4,8 @@ import { dirname, isAbsolute } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { GitRun } from './apply-blocks.js'
 import { renameWithRetry } from './atomic-json.js'
-import { isSafeFsRelativePath, planFor, type DiscardPlan } from './discard-ops.js'
+import { isSafeFsRelativePath } from './git-ops.js'
+import { planFor, type DiscardPlan } from './discard-ops.js'
 import { resolveInside } from './path-lock.js'
 
 export type FolderDiscardFile = Pick<DiscardPlan, 'path' | 'effect' | 'previousPath'>

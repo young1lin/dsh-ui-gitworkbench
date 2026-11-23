@@ -195,3 +195,60 @@ describe('filesystem reads pass the path lock', () => {
     }
   })
 })
+
+/**
+ * A pathspec may only be relaxed from the dash rule while git is told to read
+ * it as bytes: `planDiscard` validates with the traversal rule and plans
+ * literal, and `discardFile` runs every git step under `--literal-pathspecs`.
+ * Drop either half and a `-diff.txt` is refused again, or handed to git as a
+ * pattern that names its neighbours too. Read as text like the rest of this
+ * file; each assertion carries its own mutation check.
+ */
+describe('the single-file roll-back plans and runs literal', () => {
+  const stripped = code(source)
+
+  /** Brace-matched body of a method, from the first `{` after its signature. */
+  function bodyAfter(signature: RegExp): string | null {
+    const match = signature.exec(stripped)
+    if (match === null) return null
+    let angle = 0
+    let open = -1
+    for (let at = match.index + match[0].length; at < stripped.length; at += 1) {
+      const ch = stripped[at]
+      if (ch === '<') angle += 1
+      else if (ch === '>') angle = Math.max(0, angle - 1)
+      else if (ch === '{' && angle === 0) { open = at; break }
+    }
+    if (open === -1) return null
+    let depth = 0
+    for (let at = open; at < stripped.length; at += 1) {
+      if (stripped[at] === '{') depth += 1
+      else if (stripped[at] === '}') {
+        depth -= 1
+        if (depth === 0) return stripped.slice(open, at)
+      }
+    }
+    return null
+  }
+
+  const plansLiteral = (body: string) =>
+    body.includes('!isSafeFsRelativePath(path)') && body.includes('planFromStatus(status.stdout, path, true)')
+  const runsLiteral = (body: string) =>
+    body.includes("this.git(root, ['--literal-pathspecs', ...step.argv], signal)")
+
+  it('planDiscard validates with the traversal rule and plans literal', () => {
+    const body = bodyAfter(/private async planDiscard\(/)
+    expect(body, 'planDiscard not found').not.toBe(null)
+    expect(plansLiteral(body!)).toBe(true)
+    // Either half dropped must read as false.
+    expect(plansLiteral(body!.replace('!isSafeFsRelativePath(path)', '!isSafePathArg(path)'))).toBe(false)
+    expect(plansLiteral(body!.replace('planFromStatus(status.stdout, path, true)', 'planFromStatus(status.stdout, path)'))).toBe(false)
+  })
+
+  it('discardFile runs every git step under --literal-pathspecs', () => {
+    const discard = remoteMethods(stripped).find(m => m.name === 'discardFile')
+    expect(discard, 'discardFile not found').toBeDefined()
+    expect(runsLiteral(discard!.body)).toBe(true)
+    expect(runsLiteral(discard!.body.replace("['--literal-pathspecs', ...step.argv]", 'step.argv'))).toBe(false)
+  })
+})
