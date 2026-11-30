@@ -24,7 +24,12 @@
  * is well ahead of the first click on a file.
  *
  * Boot grammars: TypeScript, shell, JSON. Everything else the drawer opens
- * loads lazily.
+ * loads lazily — in EXECUTION only. The bundle is one file
+ * (`inlineDynamicImports` in tsdown.config.ts), so every grammar in the lazy
+ * table ships to every browser whether or not it is ever opened. The table is
+ * a budget, not a catalogue: it follows the Harness highlighter's list
+ * (packages/client/ui-primitives/src/client/markdown/highlight.ts) minus its
+ * heaviest entries, each left out by measured kilobytes.
  */
 import { createCssVariablesTheme, createHighlighterCoreSync } from 'shiki/core'
 import { createOnigurumaEngine } from 'shiki/engine/oniguruma'
@@ -49,6 +54,84 @@ type LangModule = { default: typeof langTs }
 
 const LANGS = [langTs, langBash, langJson]
 
+/**
+ * Replace the Go grammar's repeated one-line struct-field rule with the rule
+ * worlpaker/go-syntax merged in 4a9b120a52c (https://github.com/worlpaker/go-syntax/pull/25):
+ * the repeated rule backtracks exponentially on lines such as a brace-bearing
+ * comment after `struct {`, and a drawer that tokenizes on every scroll
+ * cannot afford a line that hangs. Ported from the Harness highlighter. The
+ * replacement rule is located as the only rule in
+ * `struct_variables_types_fields` containing the field-token literal below,
+ * taken from `@shikijs/langs` 4.3.1 — the version this bundle inlines.
+ * `tests/highlight-grammars.test.ts` pins the shape against the installed
+ * grammar, so an upgrade that ships the fix upstream fails there first.
+ * @param grammars - the `@shikijs/langs/go` default export, left unmodified.
+ * @returns copies of `grammars` with that rule's match replaced in the `go` grammar.
+ * @throws When the module has no `go` grammar, the grammar lacks
+ * `struct_variables_types_fields`, or that entry has no or several such rules.
+ * The lazy load then rejects; `ready` logs it and Go renders as plain text,
+ * which is the safe answer for a rule whose failure mode is a hang.
+ */
+export function patchGoGrammar(grammars: LangModule['default']): LangModule['default'] {
+  const go = grammars.find(grammar => grammar.name === 'go')
+  const fields = go?.repository.struct_variables_types_fields
+  const patterns = fields?.patterns ?? []
+  const rules = patterns.filter(rule => typeof rule.match === 'string' && rule.match.includes('[^"/`\\s]+;?'))
+  if (go === undefined || fields === undefined || rules.length !== 1) {
+    throw new Error(`[gitworkbench] expected exactly one Go struct-field rule to patch for worlpaker/go-syntax#25, found ${
+      rules.length}; update or delete the patch`)
+  }
+  const repository = { ...go.repository }
+  repository.struct_variables_types_fields = {
+    ...fields,
+    patterns: patterns.map(rule => rule === rules[0]
+      ? { ...rule, match: '(?:(?<=\\{)([^/\\`"]*[^\\s/\\`"])\\s*(?=\\}))' }
+      : rule),
+  }
+  return grammars.map(grammar => grammar === go ? { ...go, repository } : grammar)
+}
+
+/** The Perl grammar's bare `/…/` rule begins a match only after these characters or at line start. */
+const PERL_FIND_BEGIN = '(?<=[\\&({|~]|if|unless|^)\\s*((/))'
+
+/**
+ * Words after which a Perl `/` starts a match rather than a division. A word
+ * counts only when no identifier character, sigil, `>`, `:` or `-` precedes it,
+ * so `$split / 2` and `$obj->return / 2` stay divisions. Each word is a
+ * separate fixed-length lookbehind alternative because the JavaScript engine's
+ * Oniguruma translator rejects nested lookbehinds.
+ */
+const PERL_FIND_WORDS = ['if', 'unless', 'split', 'grep', 'and', 'or', 'not', 'return', 'while', 'until']
+
+/**
+ * Widen the vendored Perl grammar's bare `/…/` match rule, which begins only
+ * after `&`, `(`, `{`, `|`, `~`, `if`, `unless` or at line start. Elsewhere,
+ * such as `split /^---\\s*$/m, $text`, the pattern body tokenizes as code: its
+ * `m,` opens an `m` match delimited by commas that runs to the end of the
+ * source, colouring every line after it as a string. The patched rule also
+ * begins after `,`, `!`, `=` and `=>`, and after the list operators `split`
+ * and `grep`, the low-precedence operators `and`, `or` and `not`, and
+ * `return`, `while`, `until`, `if` and `unless` when no identifier character,
+ * sigil, `>`, `:` or `-` precedes the word. The upstream textmate/perl.tmbundle
+ * grammar has the same rule. Ported from the Harness highlighter; shape pinned
+ * the same way as {@link patchGoGrammar}.
+ * @param grammars - the `@shikijs/langs/perl` default export, left unmodified.
+ * @returns copies of `grammars` with that rule's begin replaced in the `perl` grammar.
+ * @throws When the module has no `perl` grammar or that grammar has no or
+ * several top-level rules with the vendored begin pattern.
+ */
+export function patchPerlGrammar(grammars: LangModule['default']): LangModule['default'] {
+  const perl = grammars.find(grammar => grammar.name === 'perl')
+  const rules = perl?.patterns.filter(rule => rule.begin === PERL_FIND_BEGIN) ?? []
+  if (perl === undefined || rules.length !== 1) {
+    throw new Error(`[gitworkbench] expected exactly one Perl match rule to patch, found ${rules.length}; update or delete the patch`)
+  }
+  const words = PERL_FIND_WORDS.flatMap(word => [`[^\\w$@%&>:-]${word}`, `^${word}`]).join('|')
+  const begin = `(?<=[\\&({|~,!=]|=>|^|${words})\\s*((/))`
+  const patterns = perl.patterns.map(rule => rule === rules[0] ? { ...rule, begin } : rule)
+  return grammars.map(grammar => grammar === perl ? { ...perl, patterns } : grammar)
+}
+
 // Resolve both Harness schemes in CSS so a theme flip can reuse tokenized lines.
 const dshTheme = createCssVariablesTheme({
   name: 'deepseek-harness',
@@ -70,18 +153,55 @@ const LAZY_GRAMMARS = new Map<string, () => Promise<LangModule>>([
   ['yaml', () => import('@shikijs/langs/yaml')],
   ['toml', () => import('@shikijs/langs/toml')],
   ['rust', () => import('@shikijs/langs/rust')],
-  ['go', () => import('@shikijs/langs/go')],
+  ['go', async () => ({ default: patchGoGrammar((await import('@shikijs/langs/go')).default) })],
   ['java', () => import('@shikijs/langs/java')],
   ['c', () => import('@shikijs/langs/c')],
   ['cpp', () => import('@shikijs/langs/cpp')],
   // sql/xml were the loud gap: schema dumps and pom/config diffs rendered as
   // plain text. ini and diff ride along — small grammars, common in repos.
-  // Every entry lands in client.js (inlineDynamicImports), so additions stay
-  // deliberate, not encyclopedic.
   ['sql', () => import('@shikijs/langs/sql')],
   ['xml', () => import('@shikijs/langs/xml')],
   ['ini', () => import('@shikijs/langs/ini')],
   ['diff', () => import('@shikijs/langs/diff')],
+  // The Harness highlighter's remaining languages, minus its heaviest entries
+  // — csharp (98 KB), swift (92), php (118), less (105), latex (78), asciidoc
+  // and mdx (143 each) — and a tail of niche ones (fish, rst, bibtex, julia,
+  // scala, erlang, elixir, haskell, fsharp, verilog, system-verilog). Raw
+  // module sizes in node_modules/@shikijs/langs/dist; every entry lands in
+  // client.js (inlineDynamicImports), so additions stay deliberate, not
+  // encyclopedic. graphql, ruby and http embed the jsx and tsx grammars
+  // (364 KB raw, 33 KB gzipped): the price of those three. ps1 is
+  // PowerShell's, not bash's: the bash grammar colours its verbs, parameters
+  // and `$` variables as plain words.
+  ['powershell', () => import('@shikijs/langs/powershell')],
+  ['bat', () => import('@shikijs/langs/bat')],
+  // Build and infrastructure files that turn up in diffs: Gradle and
+  // Jenkins, Terraform, Make, CMake, protobuf, Nix.
+  ['groovy', () => import('@shikijs/langs/groovy')],
+  ['hcl', () => import('@shikijs/langs/hcl')],
+  ['make', () => import('@shikijs/langs/make')],
+  ['cmake', () => import('@shikijs/langs/cmake')],
+  ['proto', () => import('@shikijs/langs/proto')],
+  ['nix', () => import('@shikijs/langs/nix')],
+  // Single-file components and real Sass; less stays on the css grammar.
+  ['vue', () => import('@shikijs/langs/vue')],
+  ['svelte', () => import('@shikijs/langs/svelte')],
+  ['scss', () => import('@shikijs/langs/scss')],
+  ['graphql', () => import('@shikijs/langs/graphql')],
+  // Smaller application languages.
+  ['ruby', () => import('@shikijs/langs/ruby')],
+  ['kotlin', () => import('@shikijs/langs/kotlin')],
+  ['dart', () => import('@shikijs/langs/dart')],
+  ['lua', () => import('@shikijs/langs/lua')],
+  ['r', () => import('@shikijs/langs/r')],
+  ['clojure', () => import('@shikijs/langs/clojure')],
+  ['vb', () => import('@shikijs/langs/vb')],
+  ['perl', async () => ({ default: patchPerlGrammar((await import('@shikijs/langs/perl')).default) })],
+  // Data and log files, nearly free.
+  ['csv', () => import('@shikijs/langs/csv')],
+  ['log', () => import('@shikijs/langs/log')],
+  ['http', () => import('@shikijs/langs/http')],
+  ['dotenv', () => import('@shikijs/langs/dotenv')],
 ])
 
 const LANG_ALIASES = new Map<string, string>([
@@ -89,10 +209,13 @@ const LANG_ALIASES = new Map<string, string>([
   ['javascript', 'typescript'], ['js', 'typescript'], ['jsx', 'typescript'],
   ['mjs', 'typescript'], ['cjs', 'typescript'],
   ['shellscript', 'shellscript'], ['bash', 'shellscript'], ['sh', 'shellscript'],
-  ['shell', 'shellscript'], ['zsh', 'shellscript'], ['ps1', 'shellscript'],
+  ['shell', 'shellscript'], ['zsh', 'shellscript'],
+  ['powershell', 'powershell'], ['ps1', 'powershell'], ['psm1', 'powershell'],
+  ['psd1', 'powershell'], ['ps', 'powershell'],
+  ['bat', 'bat'], ['cmd', 'bat'], ['batch', 'bat'],
   ['json', 'json'], ['jsonc', 'json'],
   ['py', 'python'], ['python', 'python'],
-  ['css', 'css'], ['scss', 'css'], ['less', 'css'],
+  ['css', 'css'], ['less', 'css'], ['scss', 'scss'],
   ['md', 'markdown'], ['markdown', 'markdown'],
   ['html', 'html'], ['htm', 'html'],
   ['yaml', 'yaml'], ['yml', 'yaml'],
@@ -106,6 +229,25 @@ const LANG_ALIASES = new Map<string, string>([
   ['xml', 'xml'], ['xsl', 'xml'], ['xsd', 'xml'], ['svg', 'xml'],
   ['ini', 'ini'], ['properties', 'ini'], ['conf', 'ini'], ['cfg', 'ini'],
   ['diff', 'diff'], ['patch', 'diff'],
+  // Build and infrastructure files. shikiLangOf lower-cases the extension, so
+  // extensionless names resolve too: Makefile → makefile, Jenkinsfile → jenkinsfile.
+  ['groovy', 'groovy'], ['gradle', 'groovy'], ['jenkinsfile', 'groovy'],
+  ['hcl', 'hcl'], ['tf', 'hcl'], ['tfvars', 'hcl'],
+  ['make', 'make'], ['makefile', 'make'], ['mk', 'make'],
+  ['cmake', 'cmake'],
+  ['proto', 'proto'], ['protobuf', 'proto'],
+  ['nix', 'nix'],
+  ['vue', 'vue'], ['svelte', 'svelte'],
+  ['graphql', 'graphql'], ['gql', 'graphql'],
+  ['rb', 'ruby'], ['ruby', 'ruby'],
+  ['kt', 'kotlin'], ['kts', 'kotlin'], ['kotlin', 'kotlin'],
+  ['dart', 'dart'], ['lua', 'lua'], ['r', 'r'],
+  ['clj', 'clojure'], ['cljs', 'clojure'], ['cljc', 'clojure'], ['clojure', 'clojure'],
+  ['vb', 'vb'], ['vbnet', 'vb'],
+  ['pl', 'perl'], ['pm', 'perl'], ['perl', 'perl'],
+  ['csv', 'csv'], ['log', 'log'], ['http', 'http'],
+  // A dotfile has its "extension" after the dot: .env → env.
+  ['dotenv', 'dotenv'], ['env', 'dotenv'],
 ])
 
 /** Drawer `data-gs-theme` → a loaded Shiki theme name. */
@@ -206,6 +348,11 @@ function ready(resolved: string): HighlighterCore | undefined {
       hl.loadLanguageSync(mod.default)
       loadCount += 1
       for (const listener of listeners) listener()
+    }).catch((error: unknown) => {
+      // A grammar whose patch found no rule to patch (patchGoGrammar) or that
+      // the engine refuses stays plain for the session; `requested` keeps it
+      // from being fetched again on every render.
+      console.warn(`[gitworkbench] grammar "${resolved}" did not load and renders as plain text`, error)
     })
   }
   return undefined

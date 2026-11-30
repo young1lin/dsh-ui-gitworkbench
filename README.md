@@ -579,6 +579,16 @@ Harness 的 `.titleCluster` 用 `overflow: clip` 加 `mask-image` 裁剪并渐�
 
 规则分两层，各管一件事：`--` 负责「不被读成选项」，`--literal-pathspecs` 负责「不被读成通配符」——git 对 pathspec 先按字面再按通配匹配，`[x].txt` 作为 pattern 也命中 `x.txt`，两者一起被回滚（`tests/discard.git.test.ts` 把这个反事实钉住了）。`--` 之后的 pathspec 只做越界检查（`isSafeFsRelativePath`），不做 `-` 检查；`isSafePathArg` 只给没有 `--` 可挡的位置参数用：分支名、remote 名（`pushArgv` / `switchArgv`）。写侧的 stage / unstage / 单文件回滚 / 文件夹回滚都按此规则，`tests/host-rooted-paths.test.ts` 以文本扫描守着 `index.ts` 里 `planDiscard` 与 `discardFile` 的接线（`planFromStatus(..., true)` 与 `--literal-pathspecs` 缺一即红，测试内含自身的突变检查）。读侧 `fileSides` / `blame` / `fileImage` / `revImage` 与编辑侧 `writeChecked` / `applyBlocks` 仍套着 `isSafePathArg` / `isSafeRelativePath`，`-` 开头的文件在这些入口仍被拒；改法相同。
 
+### 6.33 加一个语法模块不等于只加它自己的体积：先看 embeddedLangs
+
+`LAZY_GRAMMARS` 加 24 个模块（`dist/*.mjs` 原始体积合计 370 KB），`lib/client.js` 涨了 697 KB。差额 384 KB 是随 `embeddedLangs` 一起进包的依赖：`graphql`、`ruby`、`http` 三个模块非惰性地捆绑 `javascript`、`typescript`、`jsx`、`tsx`，其中 `jsx`（183 KB）和 `tsx`（181 KB）是插件语言表之外的语法，`ruby` 还带进 `haml`，`vue` / `svelte` 带进各自的胶水语法。判断代价看 gzip 而不是 raw：这 364 KB 压缩后只有 33 KB，整次改动 raw +697 KB、gzip +86 KB（688 → 774 KB），所以三个都留着。往表里加语法前先看它捆绑了什么：
+
+```pwsh
+node -e "import('@shikijs/langs/<name>').then(m => console.log(m.default.map(g => g.name)))"
+```
+
+输出里除自身以外的名字都会一起进包（`embeddedLangsLazy` 列出的不会）。Go 与 Perl 的语法补丁移植自宿主高亮器，规则形状由 `tests/highlight-grammars.test.ts` 对着安装的语法钉住；补丁找不到规则时抛错，`ready` 记一条警告并以纯文本渲染——Go 那条规则不打补丁的失败模式是指数回溯，纯文本比卡死好。
+
 ## 7. dsh 仓库里的关键参考文件（去哪里抄）
 
 接手改这个插件时，对照这些原文件（路径相对 dsh 仓库根；开发机上它是本仓库的兄弟目录 `../deepseek-harness`）：
@@ -619,7 +629,7 @@ Harness 的 `.titleCluster` 用 `overflow: clip` 加 `mask-image` 裁剪并渐�
 - 会话仍可打开不可用的工作树以查看错误和重试。宿主确认目录缺失后，可以解除本会话自己的绑定。这个操作只更新会话绑定。
 - 环境**卡**（非状态卡）常驻会话头:branch/detached + ↑↓ ahead-behind + `+N −M 文件数`。
 - 左侧为**可折叠文件树**:目录节点带文件数徽章与聚合 +N/−N;>12 文件的目录默认折叠;「展开全部/收起全部」;选中文件自动展开祖先链;展开状态会话级持久(见 §6.0c)。
-- 词级高亮 = 相邻 −/+ 行按 token LCS 对齐(`diff-model.ts`),行底色之上叠加强调色;语法着色 = **Shiki**(`highlight.ts`:本地包、Oniguruma WASM 引擎（内联进包、异步实例化，抽屉一打开就预热）、语言包以动态 import 惰性初始化,但 `inlineDynamicImports` 把它们全部内联进单文件 bundle——按需求值、不按需下载)——`lib/client.js` 2.9MB(gzip 600kB)的主因即它。bundle 纯度门禁的是 `@deepseek-ai/*` 的**值导入**(运行时由 profile 提供),不是第三方库;早期「正则单遍扫描」的实现已被替换。
+- 词级高亮 = 相邻 −/+ 行按 token LCS 对齐(`diff-model.ts`),行底色之上叠加强调色;语法着色 = **Shiki**(`highlight.ts`:本地包、Oniguruma WASM 引擎（内联进包、异步实例化，抽屉一打开就预热）、语言包以动态 import 惰性初始化,但 `inlineDynamicImports` 把它们全部内联进单文件 bundle——按需求值、不按需下载)——`lib/client.js` 3.95MB(gzip 774kB)的主因即它。语言表跟随宿主高亮器（`packages/client/ui-primitives/src/client/markdown/highlight.ts`）：启动 3 个、惰性 39 个，Go 与 Perl 带宿主同款语法补丁（`patchGoGrammar` / `patchPerlGrammar`，`tests/highlight-grammars.test.ts` 用安装的 `@shikijs/langs` 钉住补丁形状），`ps1` / `psm1` 走 PowerShell 语法；按 `node_modules/@shikijs/langs/dist/*.mjs` 的原始体积刻意留在外面的只有 csharp、swift、php、less、latex、asciidoc、mdx 这 7 个大件，以及 fish / rst / bibtex / julia / scala / erlang / elixir / haskell / fsharp / verilog / system-verilog（§6.33）。bundle 纯度门禁的是 `@deepseek-ai/*` 的**值导入**(运行时由 profile 提供),不是第三方库;早期「正则单遍扫描」的实现已被替换。
 - **状态卡是会话的环境信息位**：git 仓库内常驻显示分支（或 detached sha）+↑↓+计数，**干净树也显示**；仅 `stats.error`（非 git 目录 / git 不可用）时隐藏。绑定标记 = 树形图标：插件所建 worktree 的分支就是名字本身（旧绑定为 `wt/<name>`），徽标印名只会把分支名说两遍，所以只留图标；外部建的 worktree 徽标 = 图标+name——那是唯一点名目录的地方。
 - **面板是浮起的卡片**（四边留白 + 圆角 + 投影），左缘可拖拽改宽、有最大化满屏；宽度与外观都存 localStorage，且读回时校验（旧版本写的族名不会漏到 `data-gs-theme` 上）。
 - **明暗默认跟随操作系统**（`prefers-color-scheme`），可显式覆盖；主题族 7 套（GitHub / IntelliJ IDEA / VS Code / One / Solarized / Nord / Cyberpunk）各带亮暗。面板内滚动条也按当前调色板重绘——**按类名逐个列举是不行的**：文件树那栏改过名之后就一直漏在外面、保持系统原生的浅色滚动条，所以规则写成 `.drawer *`。
