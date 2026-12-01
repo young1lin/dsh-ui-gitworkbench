@@ -589,6 +589,12 @@ node -e "import('@shikijs/langs/<name>').then(m => console.log(m.default.map(g =
 
 输出里除自身以外的名字都会一起进包（`embeddedLangsLazy` 列出的不会）。Go 与 Perl 的语法补丁移植自宿主高亮器，规则形状由 `tests/highlight-grammars.test.ts` 对着安装的语法钉住；补丁找不到规则时抛错，`ready` 记一条警告并以纯文本渲染——Go 那条规则不打补丁的失败模式是指数回溯，纯文本比卡死好。
 
+### 6.34 profile 里指向本仓库的符号链接，会被 `dsh plugin add` 当成旧包目录清掉 `node_modules`
+
+web profile 的 `package.json` 写着 `file:…-0.1.27.tgz`，`node_modules/@young1lin/dsh-ui-gitworkbench` 却是指向本仓库根目录的符号链接。对这个 profile 跑 `dsh plugin --profile web add @young1lin/dsh-ui-gitworkbench@<版本>`，pnpm（profile 是 `nodeLinker: hoisted`）把链接目标当作要替换的旧包目录：本仓库的 `node_modules/` 整个消失，`src/`、`tests/`、`lib/`、`.git/` 原样不动。症状是下一次 `npx vitest run` 报 `Cannot find package 'vitest'`。恢复：本仓库里 `pnpm install --frozen-lockfile`（store 命中时约 7 秒）。
+
+规则：往 profile 装 npm 版之前，先看 `node_modules/@young1lin/` 下那一项是不是链接（`Get-Item <路径> | Select-Object LinkType, Target`）。是链接就先用 `cmd /c rmdir <链接>` 删掉链接本身（只删链接，不碰目标；不要 `Remove-Item -Recurse`），再 add。从源码装按 §5 的 `dsh plugin --profile web add <本仓库路径>`，让 `package.json` 与 `node_modules` 保持同一种规格。
+
 ## 7. dsh 仓库里的关键参考文件（去哪里抄）
 
 接手改这个插件时，对照这些原文件（路径相对 dsh 仓库根；开发机上它是本仓库的兄弟目录 `../deepseek-harness`）：
