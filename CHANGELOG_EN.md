@@ -2,6 +2,16 @@
 
 User-facing changes, newest first. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows SemVer.
 
+## [0.1.29] - 2026-12-01
+
+### Changed
+
+- **The workbench shows a Git branch glyph on the shell's menus.** The guide page's "Git workbench" entry no longer falls back to the shell's cube placeholder, and the context-menu item of the same name drops its file-with-plus; both draw Octicons `git-branch` — the shape the branch switcher already puts in front of a branch name — in the current text colour, sized to the square edge the host hands it.
+
+### Upgrade
+
+- Client half only this time: a hard refresh of the browser is enough. The host half is unchanged since 0.1.28 (upgrading from 0.1.27 or earlier still needs a dsh web restart). For local verification run `npm pack`, then install with `dsh plugin --profile web add <local-package.tgz>`.
+
 ## [0.1.28] - 2026-12-01
 
 ### Added
