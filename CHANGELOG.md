@@ -2,6 +2,20 @@
 
 本文件记录面向使用者的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.28] - 2026-12-01
+
+### 新增
+
+- **语法表跟随 Harness，并移植其 go / perl 补丁。** 语言从 18 种扩到 42 种：PowerShell 与批处理、Gradle / Jenkins、Terraform、Make、CMake、protobuf、Nix、Vue、Svelte、Sass、GraphQL、Ruby、Kotlin、Dart、Lua、R、Clojure、VB、Perl，以及几乎零成本的 csv / log / http / dotenv；`.ps1` 不再借用 bash 语法，动词、参数与 `$` 变量按 PowerShell 自己的规则着色。Go 结构体字段规则在 `struct {` 后遇带花括号的注释会指数回溯，Perl 裸匹配规则会把 `split /^---\s*$/m,` 之后的整段涂成一个字符串——两条规则按 Harness 的补丁原样移植，形状由测试钉住；语法升级后形状对不上时退回纯文本并告警，而不是未处理的异常。懒加载条目全部内联进 `lib/client.js`：原始体积 3,164 → 3,862 KB，gzip 后 688 → 774 KB。
+
+### 修复
+
+- **`-` 开头的文件可暂存与回滚。** 仓库里有 `-da.ts`、`-diff.txt` 这类文件时，抽屉的勾选与回滚不再报 `unsafe path argument`。`--` 之后的 pathspec 只做越界检查、不拒绝前导 `-`，并以 `--literal-pathspecs` 逐字节比较文件名——`[x].txt` 这类带通配符的名字不会被读成模式而波及邻居；分支名、remote 名等没有 `--` 可挡的位置参数仍拒绝前导 `-`。
+
+### 升级
+
+- 宿主和客户端须一起升级。本地验证先运行 `npm pack`，再用 `dsh plugin --profile web add <本地安装包.tgz>` 安装，完成后重启 dsh web 并硬刷新浏览器。
+
 ## [0.1.27] - 2026-11-22
 
 ### 新增

@@ -2,6 +2,20 @@
 
 User-facing changes, newest first. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows SemVer.
 
+## [0.1.28] - 2026-12-01
+
+### Added
+
+- **Grammar table follows the Harness, with its Go and Perl patches ported.** Languages grow from 18 to 42: PowerShell and batch, Gradle/Jenkins, Terraform, Make, CMake, protobuf, Nix, Vue, Svelte, real Sass, GraphQL, Ruby, Kotlin, Dart, Lua, R, Clojure, VB and Perl, plus the near-free csv/log/http/dotenv. `.ps1` stops borrowing the bash grammar, so verbs, parameters and `$` variables colour by PowerShell's own rules. The Go struct-field rule backtracks exponentially on a brace-bearing comment after `struct {`, and the Perl bare-match rule paints everything after `split /^---\s*$/m,` as one string; both rules are ported verbatim from the Harness with their shapes pinned by tests, and a grammar whose shape moved after an upgrade renders plain with a warning instead of an unhandled rejection. Every lazy entry is inlined into `lib/client.js`: 3,164 → 3,862 KB raw, 688 → 774 KB gzipped.
+
+### Fixed
+
+- **Dash-leading files stage and roll back.** In a repository holding `-da.ts` or `-diff.txt`, the drawer's ticks and roll-back no longer report `unsafe path argument`. A pathspec after `--` is held to the traversal rule alone — a leading `-` is not refused — and runs under `--literal-pathspecs` so names compare byte for byte: a glob-bearing name such as `[x].txt` is never read as a pattern that reaches its neighbour. Positional arguments with no `--` to hide behind, such as branch and remote names, keep the leading-dash rule.
+
+### Upgrade
+
+- Host and client must upgrade together. For local verification run `npm pack`, install with `dsh plugin --profile web add <local-package.tgz>`, then restart dsh web and hard-refresh the browser.
+
 ## [0.1.27] - 2026-11-22
 
 ### Added
