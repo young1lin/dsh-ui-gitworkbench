@@ -8,8 +8,8 @@
  * `git --literal-pathspecs <argv>`, each delete step through
  * `removePathInside`. What it pins is the empirical claim the literal mode
  * rests on — git stages, restores and unstages a name that starts with `-` or
- * carries a glob character, and touches nothing else, when and only when
- * nothing reads that name as syntax.
+ * carries a glob character and touches nothing else under the flag, while its
+ * read side (`diff`, `log`) does read such a name as syntax without it.
  */
 import { spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -154,17 +154,23 @@ describe('literal pathspecs are the other half of the rule', () => {
     expect(await get('x.txt')).toBe('edited\n')
   })
 
-  it('without the flag the same argv also restores the neighbour [x] names as a pattern', async () => {
-    // git matches a pathspec literally OR as a wildcard, so `[x].txt` as a
-    // pattern names `x.txt` as well: the neighbour goes back to HEAD with it.
-    // That collateral is what `--literal-pathspecs` exists for — pinned here
+  it('without the flag git reads [x].txt as a pattern and names the neighbour too', async () => {
+    // git matches a pathspec literally OR as a wildcard, and its read side
+    // applies both: `diff` and `log` given `[x].txt` report `x.txt` as well.
+    // That is the collateral `--literal-pathspecs` exists for — pinned here
     // so the flag is never dropped as "unnecessary" for a name with no dash.
+    // The write side is not pinned: restore, add and commit -- <path> matched
+    // only the literal name on every git this was tried on (2.34 Linux, 2.45
+    // Windows), and the flag is what turns that into a documented guarantee.
     await globPair()
-    const plan = planFromStatus(status(), '[x].txt', true)!
-    for (const step of plan.steps) {
-      if (step.kind === 'git') expect(runGit(step.argv).exitCode).toBe(0)
-    }
-    expect(await get('[x].txt')).toBe('committed\n')
-    expect(await get('x.txt')).toBe('committed\n')
+    expect(runGit(['diff', '--name-only', '--', '[x].txt']).stdout).toBe('[x].txt\nx.txt\n')
+    expect(runGit(['--literal-pathspecs', 'diff', '--name-only', '--', '[x].txt']).stdout).toBe('[x].txt\n')
+
+    await put('[x].txt', 'committed\n')
+    await put('x.txt', 'committed\n')
+    await put('x.txt', 'v2\n')
+    git('commit', '-qam', 'touch x.txt only')
+    expect(runGit(['log', '--format=%s', '--', '[x].txt']).stdout).toBe('touch x.txt only\ninitial\n')
+    expect(runGit(['--literal-pathspecs', 'log', '--format=%s', '--', '[x].txt']).stdout).toBe('initial\n')
   })
 })
