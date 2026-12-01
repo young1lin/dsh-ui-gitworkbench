@@ -58,7 +58,7 @@ import { annotationInputSource, annotationRule } from './annotation-source.ts'
 import { AnnotationBatchNode } from './AnnotationsPanel.tsx'
 import { nativeFileContribution } from './native-file-menu.ts'
 import type { NativeFileLocation } from '../native-file.ts'
-import { ActionGlyph } from './IconActionButton.tsx'
+import { GitBranchIcon } from './GitBranchIcon.tsx'
 import { readHostFeature } from './host-feature.ts'
 
 /**
@@ -483,7 +483,7 @@ export function apply(ctx: ClientContext): void {
     })))
     menu.slots.inject('contextMenu.icon', () => menu.slots.register({
       name: 'contextMenu.icon', key: 'git-workbench',
-    }, () => createElement(ActionGlyph, { icon: 'changes' })))
+    }, () => createElement(GitBranchIcon, { size: 16 })))
   })
   ctx.effect(() => () => { for (const controller of linkRequests.values()) controller.abort(); linkRequests.clear(); references.dispose() })
   ctx.inject(['uiConversation'], text => {
@@ -507,7 +507,7 @@ export function apply(ctx: ClientContext): void {
     dock.effect(() => dock.sidebarRightTabs.register({
       id: WORKBENCH_TAB, kind: WORKBENCH_TAB, keepMounted: true,
       title: () => locale.bind(NS)('workbenchTitle'),
-      guide: [{ id: 'workbench', order: 30, title: () => locale.bind(NS)('workbenchTitle') }],
+      guide: [{ id: 'workbench', order: 30, title: () => locale.bind(NS)('workbenchTitle'), icon: GitBranchIcon }],
     }))
     dock.slots.inject('sidebar.right.pane.tab', () => dock.slots.register({
       name: 'sidebar.right.pane.tab', key: WORKBENCH_TAB, locale: NS, inject: () => ({ ...adapters(), closeGuards, references }),
