@@ -124,6 +124,7 @@ if [ "$DRY_RUN" = true ]; then
   say "[dry-run] step 2: run $CLI plugin --profile web add $PKG@${SPEC} (install + bundle registration)"
   say "[dry-run] step 3: verify dsh.profile.bundles contains ${PKG}"
   say "[dry-run] step 4: idempotently drop the old manual gitworkbench mount entry in $PATCH_YML (if any)"
+  say '[dry-run] step 4b: drop any nested node_modules inside the installed package (relocated link: leftover)'
   if [ "$RESTART" = true ]; then say "[dry-run] step 5: pm2 restart dsh-web"; else say "[dry-run] step 5: prompt for manual DSH restart"; fi
   exit 0
 fi
@@ -211,6 +212,29 @@ if (!removed) {
   [ "$MOUNT_RESULT" = "removed" ] \
     && say "removed the old manual gitworkbench mount entry from $PATCH_YML (bundle channel takes over)" \
     || say 'no stale manual mount entry, skipped'
+fi
+
+# Step 4b: idempotently drop a nested node_modules inside the installed
+# package. Migrating a manual link: dependency has a trap: pnpm's hoisted
+# linker (seen with pnpm 11.22) relocates the linked checkout's node_modules
+# INTO the new package directory instead of discarding it. That directory
+# sits ahead of dsh's harness link table (~/.dsh/profiles/node_modules/
+# @deepseek-ai -> the running dsh checkout) on Node's search path, so the
+# host half imports whatever mismatched copies it happens to carry and dies
+# on the first one that is missing; the plugin then never mounts -- no chip,
+# and the docked tab reads "Nothing here can view this kind of content yet".
+# A published package carries no node_modules, so anything by that name
+# inside it is a leftover. rm -rf removes symlinks without following them.
+NESTED_MODULES="$PROFILE_DIR/node_modules/$PKG/node_modules"
+if [ -e "$NESTED_MODULES" ] || [ -L "$NESTED_MODULES" ]; then
+  rm -rf "$NESTED_MODULES"
+  if [ -e "$NESTED_MODULES" ] || [ -L "$NESTED_MODULES" ]; then
+    warn "could not remove $NESTED_MODULES -- remove it by hand, or the plugin will not mount."
+  else
+    say 'removed the nested node_modules inside the installed package (the relocated node_modules of a former link: checkout, shadowing the harness packages)'
+  fi
+else
+  say 'no nested node_modules inside the installed package, skipped'
 fi
 
 say "install complete: $PKG@$SPEC"

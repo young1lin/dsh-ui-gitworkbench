@@ -589,9 +589,20 @@ node -e "import('@shikijs/langs/<name>').then(m => console.log(m.default.map(g =
 
 输出里除自身以外的名字都会一起进包（`embeddedLangsLazy` 列出的不会）。Go 与 Perl 的语法补丁移植自宿主高亮器，规则形状由 `tests/highlight-grammars.test.ts` 对着安装的语法钉住；补丁找不到规则时抛错，`ready` 记一条警告并以纯文本渲染——Go 那条规则不打补丁的失败模式是指数回溯，纯文本比卡死好。
 
-### 6.34 profile 里指向本仓库的符号链接，会被 `dsh plugin add` 当成旧包目录清掉 `node_modules`
+### 6.34 profile 里指向本仓库的符号链接，会让 `dsh plugin add` 把本仓库的 `node_modules` 搬进安装目录
 
-web profile 的 `package.json` 写着 `file:…-0.1.27.tgz`，`node_modules/@young1lin/dsh-ui-gitworkbench` 却是指向本仓库根目录的符号链接。对这个 profile 跑 `dsh plugin --profile web add @young1lin/dsh-ui-gitworkbench@<版本>`，pnpm（profile 是 `nodeLinker: hoisted`）把链接目标当作要替换的旧包目录：本仓库的 `node_modules/` 整个消失，`src/`、`tests/`、`lib/`、`.git/` 原样不动。症状是下一次 `npx vitest run` 报 `Cannot find package 'vitest'`。恢复：本仓库里 `pnpm install --frozen-lockfile`（store 命中时约 7 秒）。
+web profile 的 `package.json` 写着 `file:…-0.1.27.tgz`，`node_modules/@young1lin/dsh-ui-gitworkbench` 却是指向本仓库根目录的符号链接。对这个 profile 跑 `dsh plugin --profile web add @young1lin/dsh-ui-gitworkbench@<版本>`，pnpm 11.22（profile 是 `nodeLinker: hoisted`）把链接目标当作要替换的旧包目录，本仓库的 `node_modules/` 被**整个搬进**新装的包目录，成为 `…/dsh-ui-gitworkbench/node_modules/`（目录的创建时间仍是它在本仓库里的那一个）；本仓库其余文件原样不动。两处各有一个症状：
+
+- 本仓库：下一次 `npx vitest run` 报 `Cannot find package 'vitest'`。恢复：`pnpm install --frozen-lockfile`（store 命中时约 7 秒）。
+- profile，到下一次重启 dsh web 才显现：搬进来的目录在 Node 的解析路径上排在 dsh 自己的 junction 表（`~/.dsh/profiles/node_modules/@deepseek-ai/*` → 当前运行的 dsh）前面，宿主半的 `@deepseek-ai/dsh-tools` 等从它里面解析到本仓库 devDependencies 的 `0.2.0-rc.2`，而那份 `dsh-tools` 找不到 `@deepseek-ai/dsh-scope`（它只是 peer，`auto-install-peers=false` 不装）——宿主半加载失败，插件静默不挂载：会话头没有 chip，引导页没有条目，已停靠的标签只剩 "Nothing here can view this kind of content yet."。旧进程之所以还正常，是因为它在链接被换掉之前就把宿主半读进了内存。
+
+诊断是一条命令：从安装目录解析 peer，看落点在哪（落在 dsh 的全局 checkout 才对，落到本仓库路径就是这个问题）：
+
+```pwsh
+node -e 'const {pathToFileURL}=require("url"),{createRequire}=require("module"),{realpathSync}=require("fs"),{dirname}=require("path");const r=createRequire(pathToFileURL(process.argv[1]+"/package.json"));for(const s of process.argv.slice(2))console.log(s,"->",realpathSync(dirname(r.resolve(s+"/package.json"))))' "$env:USERPROFILE\.dsh\profiles\web\node_modules\@young1lin\dsh-ui-gitworkbench" @deepseek-ai/dsh-tools @deepseek-ai/cordis @deepseek-ai/dsh-scope
+```
+
+修复：删掉那个搬进来的目录（`cmd /c rd /s /q "<安装目录>\node_modules"`——只删 junction 本身，不跟进目标；不要 `Remove-Item -Recurse`），再重启 dsh web。`scripts/install.ps1` / `install.sh` 的第 4b 步会自动做这件事。
 
 规则：往 profile 装 npm 版之前，先看 `node_modules/@young1lin/` 下那一项是不是链接（`Get-Item <路径> | Select-Object LinkType, Target`）。是链接就先用 `cmd /c rmdir <链接>` 删掉链接本身（只删链接，不碰目标；不要 `Remove-Item -Recurse`），再 add。从源码装按 §5 的 `dsh plugin --profile web add <本仓库路径>`，让 `package.json` 与 `node_modules` 保持同一种规格。
 
