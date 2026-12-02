@@ -89,7 +89,7 @@ export function FolderDiscardContents({ t, folder, plan }: { t: Translate; folde
     <div>{t('discardFolderBody', { path: folder, count: plan.files.length })}</div>
     {deleted > 0 ? <div className={css.discardFolderWarning}>{t('discardFolderDeleteWarning', { count: deleted })}</div> : null}
     <div ref={list} className={css.discardFolderList} tabIndex={0} role="list" aria-label={t('discardFolderFiles')}>
-      <div style={{ height: win.padTop }} aria-hidden="true" />
+      <div className={css.windowSpacer} style={{ height: win.padTop }} aria-hidden="true" />
       {plan.files.slice(win.start, win.end).map(file => {
         const path = file.previousPath ? `${file.path} → ${file.previousPath}` : file.path
         return <div key={file.path} role="listitem" className={css.discardFolderRow} title={path}>
@@ -97,7 +97,7 @@ export function FolderDiscardContents({ t, folder, plan }: { t: Translate; folde
           <code>{path}</code>
         </div>
       })}
-      <div style={{ height: win.padBottom }} aria-hidden="true" />
+      <div className={css.windowSpacer} style={{ height: win.padBottom }} aria-hidden="true" />
     </div>
   </>
 }

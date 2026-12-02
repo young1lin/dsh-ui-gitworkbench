@@ -173,6 +173,10 @@
   display: flex; flex-direction: column;
   flex: 1; min-height: 0;
   overflow-y: auto;
+  /* The list places its own rows from scrollTop (row-window.ts). The browser's
+     scroll anchoring would only argue with it whenever the two disagree, so it
+     is off here: this scroller owns its offset. */
+  overflow-anchor: none;
   padding: 4px 6px 4px 0;
 }
 /* One list line: the graph slice, then the row. Fixed height, because the SVG

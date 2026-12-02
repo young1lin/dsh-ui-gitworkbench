@@ -185,6 +185,15 @@
 }
 .drawer ::-webkit-scrollbar-thumb:hover { background: var(--gs-fg-faint); background-clip: padding-box; }
 
+/* Stands in for the rows outside a windowed list. `flex: none` so the flex
+   shrink phase leaves it exactly the height it claims: in a column flex
+   container with a definite height (.commits is one), a bare <div> is
+   `flex: 0 1 auto` whose automatic minimum is 0, and a list taller than the
+   pane squeezed both spacers flat — the scrollbar then measured the rendered
+   window instead of the list. `.diffSpacer` is the diff pane's own name for
+   the same rule. Guarded by tests/commit-list-spacer.test.ts. */
+.windowSpacer { flex: none; }
+
 /* Overflow counter for a commit carrying more refs than the row can show. */
 .commitRefMore {
   flex: none;

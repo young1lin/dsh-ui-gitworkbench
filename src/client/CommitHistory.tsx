@@ -1031,7 +1031,7 @@ export function CommitList({ paneRef, style, layout, t, loading, commits, active
         <div className={css.commits} role="listbox" aria-label={t('historyLabel')} ref={scrollRef}>
           {/* Spacers stand in for the rows outside the window: the scrollbar
               describes the whole loaded list, not the rendered slice of it. */}
-          {win.padTop > 0 ? <div style={{ height: win.padTop }} aria-hidden="true" /> : null}
+          {win.padTop > 0 ? <div className={css.windowSpacer} style={{ height: win.padTop }} aria-hidden="true" /> : null}
           {commits.slice(win.start, win.end).map((commit, index) => (
             <CommitRow
               key={commit.hash}
@@ -1044,7 +1044,7 @@ export function CommitList({ paneRef, style, layout, t, loading, commits, active
               layout={layout}
             />
           ))}
-          {win.padBottom > 0 ? <div style={{ height: win.padBottom }} aria-hidden="true" /> : null}
+          {win.padBottom > 0 ? <div className={css.windowSpacer} style={{ height: win.padBottom }} aria-hidden="true" /> : null}
           <div ref={sentinelRef} className={css.commitsSentinel} />
           <div className={css.commitsFoot}>
             {loadingMore ? t('loading') : hasMore ? '' : t('historyEnd')}
