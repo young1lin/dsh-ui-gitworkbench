@@ -8,6 +8,23 @@ This file provides guidance to coding agents working in this repository. Claude 
 
 `README.md` is the deep handoff document (Chinese). §6 「踩坑实录」 is a catalog of pitfalls confirmed by real debugging — read it before non-trivial work.
 
+## pstack workflow
+
+Start with the repository's [poteto-mode](.agents/skills/poteto-mode/SKILL.md)
+when a change spans source files or alters a callable interface, the task
+involves an architecture decision or performance, or a bug's cause is unknown.
+Apply the [Git Workbench playbook](.agents/playbooks/gitworkbench.md) for
+features and bug fixes. Handle small, well-understood edits and read-only
+questions directly. Follow the user's choice when they name a workflow.
+
+Use [gitworkbench-prose](.agents/skills/gitworkbench-prose/SKILL.md) for
+pstack's writing, pre-commit cleanup, and review preparation. Preserve
+comments that explain protocol contracts. Use the performance rules below
+to review benchmark evidence.
+
+For local changes, stop after verification. Continue through commit, PR, or
+release steps when the task includes that action.
+
 ## Commands
 
 ```bash
