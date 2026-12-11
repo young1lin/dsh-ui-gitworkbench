@@ -96,7 +96,7 @@ import { WorkbenchReadBudget, WorkbenchReads, type WorkbenchReadValue } from './
 import { diffTooLarge, targetTooLarge, SIDE_BYTE_CAP, SIDE_LINE_CAP } from './side-guard.js'
 import { IMAGE_BYTE_CAP, sniffImage } from './image-sniff.js'
 import { LOG_FORMAT, parseLog, type GitCommit } from './git-log.js'
-import { DIFF_CONTEXT_ARG } from './diff-context.js'
+import { DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG } from './diff-context.js'
 import { emptyLogFilter, logFilterArgs, type LogFilter } from './log-filter.js'
 import { parseShortlog, type AuthorEntry } from './shortlog.js'
 import {
@@ -697,12 +697,12 @@ export class GitWorkbenchService extends TypertRemoteService {
     const root = await this.rootedDirOf(worktreePath, signal)
     if (typeof base === 'string' && base.length > 0 && typeof head === 'string' && head.length > 0) {
       if (!isRefName(base) || !isRefName(head)) return { diff: '' }
-      const ranged = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, '--no-renames', `${base}...${head}`, '--', path], signal)
+      const ranged = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', `${base}...${head}`, '--', path], signal)
       if (ranged.exitCode === 0) return { diff: ranged.stdout }
       // Unrelated histories have no merge base for `A...B` to diff from; the
       // two-tip diff still answers what differs, exactly as `compareRefs` does.
       if (!isNoMergeBaseError(ranged.stderr)) return { diff: '', error: ranged.stderr }
-      const tips = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, '--no-renames', base, head, '--', path], signal)
+      const tips = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', base, head, '--', path], signal)
       return tips.exitCode === 0 ? { diff: tips.stdout } : { diff: '', error: tips.stderr }
     }
     if (typeof commit === 'string' && commit.length > 0) {
@@ -712,7 +712,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       if (cached !== undefined) return { diff: cached }
       // `--first-parent` for the same reason as in `commitStats`: without it a
       // merge commit has no diff to show and the pane opens empty.
-      const shown = await this.git(root, ['--literal-pathspecs', 'show', commit, '--first-parent', '--format=', DIFF_CONTEXT_ARG, '--no-renames', '--', path], signal)
+      const shown = await this.git(root, ['--literal-pathspecs', 'show', commit, '--first-parent', '--format=', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', '--', path], signal)
       if (shown.exitCode !== 0) return { diff: '', error: shown.stderr }
       // Belt and braces for the race where the signal fires as the read
       // settles: an answer nobody is waiting for anymore must not outlive the
@@ -722,7 +722,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       return { diff: shown.stdout }
     }
     return this.diffReads.get(JSON.stringify([root, path]), () => this.changes.version(root), false, signal, async lifetime => {
-      const tracked = await this.git(root, ['diff', DIFF_CONTEXT_ARG, 'HEAD', '--', path], lifetime)
+      const tracked = await this.git(root, ['diff', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, 'HEAD', '--', path], lifetime)
       if (tracked.stdout.trim().length > 0) return { diff: tracked.stdout }
       if (!await this.isUntracked(root, path, lifetime)) return { diff: '' }
       return { diff: await untrackedSegment(root, path) ?? '' }
@@ -867,9 +867,9 @@ export class GitWorkbenchService extends TypertRemoteService {
    */
   private async layerDiffText(root: string, path: string, layer: 'unstaged' | 'staged', signal: AbortSignal): Promise<string> {
     if (layer === 'staged') {
-      return (await this.git(root, ['diff', '--cached', `-U${FULL_CONTEXT}`, '--', path], signal)).stdout
+      return (await this.git(root, ['diff', '--cached', `-U${FULL_CONTEXT}`, SUBMODULE_SHORT_ARG, '--', path], signal)).stdout
     }
-    const diff = (await this.git(root, ['diff', `-U${FULL_CONTEXT}`, '--', path], signal)).stdout
+    const diff = (await this.git(root, ['diff', `-U${FULL_CONTEXT}`, SUBMODULE_SHORT_ARG, '--', path], signal)).stdout
     // Untracked files have no index entry, so `git diff` reports nothing for
     // them; the synthesized new-file segment is their unstaged diff. The
     // trailing newline is added here because every diff git prints carries
