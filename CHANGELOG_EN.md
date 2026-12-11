@@ -2,6 +2,18 @@
 
 User-facing changes, newest first. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows SemVer.
 
+## [0.1.30] - 2026-12-11
+
+### Fixed
+
+- **A repository with submodules no longer blanks the whole app.** With `diff.submodule=diff` (or `log`) configured, opening a gitlink's diff makes Git recurse into the submodule and emit one hunk per inner file; the side pane aligns on the single full-context hunk a gitlink's diff should carry, so `alignRows` refuses that shape — and the throw, raised in a render memo with no error boundary above it, blanks the app. All six per-file diff calls (commit, compare, staged, working tree, each layer) now pin `--submodule=short`, so a gitlink stays its one `Subproject commit` hunk regardless of the reader's Git config.
+- **Past 400 rows, the commit list's scrollbar describes the whole list again.** Once the list renders through its window, the two placeholder spacers were bare `<div style={{ height }}>`. `.commits` is a column flex container with a definite height, and the shrink phase flattened an empty box's automatic minimum to 0, so the scrollbar measured only the rendered window: pages made the thumb jump, the browser clamped the offset, and scroll anchoring argued with the list's own scroll listener, turning one wheel flick into dozens of scrollTop changes. The spacers now carry `.windowSpacer { flex: none }` (the discard-folder list, which had the same bare pattern, is fixed with them), and `.commits` turns `overflow-anchor` off — the list places its own rows from scrollTop, and anchoring can only disagree with it.
+- **`dsh plugin add` over a manual link install leaves no misplaced `node_modules`.** pnpm (hoisted) moves the linked checkout's `node_modules` into the new package directory, where the nested tree sits ahead of dsh's harness junction table: the host half then resolves `dsh-tools` and friends from the stale checkout, fails on the first missing import (`dsh-scope`, a peer that checkout's `.npmrc` never installs), and the plugin never mounts — no chip, no guide entry, and the docked tab reads "Nothing here can view this kind of content yet", visible only after the next dsh web restart. Both installers gain step 4b, which removes the nested `node_modules` inside the installed package (Windows `rd /s /q`, which deletes junction links without following them; `rm -rf` elsewhere), and README 6.34 describes the relocation rather than a deletion, with both symptoms, the one-command diagnosis and the fix.
+
+### Upgrade
+
+- Host and client must upgrade together (the submodule fix lives in the host half). For local verification run `npm pack`, install with `dsh plugin --profile web add <local-package.tgz>`, then restart dsh web and hard-refresh the browser.
+
 ## [0.1.29] - 2026-12-01
 
 ### Changed

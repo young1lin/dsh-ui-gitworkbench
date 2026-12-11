@@ -2,6 +2,18 @@
 
 本文件记录面向使用者的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.30] - 2026-12-11
+
+### 修复
+
+- **带子模块的仓库不再整页白屏。** 仓库若配置了 `diff.submodule=diff`（或 `log`），打开 gitlink 文件的差异时 Git 会递归进子模块、按内部文件输出多个 hunk；并排视图按「一个完整上下文 hunk」对齐，`alignRows` 拒绝这种形状，而抛错发生在没有 error boundary 的 render memo 里，整个应用白屏。现在按文件取差异的六处调用（提交、比较、暂存、工作区、整层）都固定 `--submodule=short`，gitlink 始终只有一个 `Subproject commit` hunk，与读者本机的 Git 配置无关。
+- **超过 400 行的提交列表，滚动条重新代表整张列表。** 列表进入窗口渲染后，两个占位 spacer 原本是裸 `<div style={{ height }}>`；`.commits` 是定高的 column flex 容器，收缩阶段把空盒的自动最小尺寸压成 0，滚动条于是只量到当前渲染的窗口：翻页时滚动条忽长忽短、偏移被浏览器钳制、scroll anchoring 与列表自己的滚动监听互相纠正，滚轮一抖就是几十次 scrollTop 变化。spacer 现在带 `.windowSpacer { flex: none }`（文件夹撤回清单的同一模式一并修正），`.commits` 关闭 `overflow-anchor`——列表按 scrollTop 自己摆行，锚定只会与它打架。
+- **`dsh plugin add` 顶替手动 link 安装时不再留下错位的 `node_modules`。** pnpm（hoisted）会把手动 link 的 checkout 里的 `node_modules` 搬进新包目录，这个嵌套目录排在 dsh 的 harness 软链表之前，宿主半于是从旧 checkout 解析 `dsh-tools` 等包，首个缺失 import（`.npmrc` 从不安装的 peer `dsh-scope`）就让插件挂不上——没有 chip、指南没有入口、停靠页显示「Nothing here can view this kind of content yet」，而且只有下一次 dsh web 重启才会暴露。两个安装脚本新增第 4b 步删除包内嵌套的 `node_modules`（Windows 用 `rd /s /q`，不跟随 junction；其他平台 `rm -rf`），README 6.34 改述「重定位」而非「删除」，并给出两种症状、一条命令的诊断与修复。
+
+### 升级
+
+- 宿主和客户端须一起升级（子模块修复在宿主半）。本地验证先运行 `npm pack`，再用 `dsh plugin --profile web add <本地安装包.tgz>` 安装，完成后重启 dsh web 并硬刷新浏览器。
+
 ## [0.1.29] - 2026-12-01
 
 ### 变更
