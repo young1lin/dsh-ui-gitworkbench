@@ -28,10 +28,26 @@
 | `gitWorkbench/stats` | 工作区状态、增删计数和分支（`git status --porcelain`、`git diff HEAD --numstat` 和未跟踪文件的行数）。单文件差异由 `fileDiff` 按需加载。 |
 | `gitWorkbench/followChanges` | 工作树、Git 元数据和绑定文件的合并事件流，重连时重新读取当前状态。 |
 | `gitWorkbench/fileDiff` | 单文件按需 diff（tracked: `git diff HEAD --`；untracked: 宿主 readFile 合成） |
+| `gitWorkbench/fileSides` | 每层读取单条字面路径。模式 160000 的子模块返回只读提交号及 `submodule: true`，内部文件的补丁不送入单文件编辑器。 |
+| `gitWorkbench/submoduleChanges` | `SubmoduleChanges.tsx` 先读取子模块的变更文件列表，再按需读取所选文件。已暂存、历史、对比使用固定提交，未暂存从父仓库索引记录的提交比较到子仓库工作区。嵌套路径相对于顶层仓库。 |
+| 子模块文件树 | `SubmoduleTree.tsx` 复用 `ChangesFileTree.tsx` 的目录、筛选和折叠规则，按可见行绘制只读预览。 |
+| 子仓库导航 | `SubmoduleNavigation.tsx` 从 `.gitmodules` 发现候选路径。点击入口后用 `fileSides` 核对 gitlink，并用空会话 ID 的 `worktreeStatus` 验证子仓库根目录，防止 Git 回退到父级。工作台保留父级视图和草稿，以子仓库路径加载 Files、History、Compare 和 Changes。 |
+| 子仓库切换 | 同级切换替换导航栈顶。空闲时仅准备一个候选，优先选择父仓库前 32 个改动中的子模块，进入后只准备唯一同级模块。验证父级 gitlink 和子仓库根目录后，Files 可预读文件树，Changes 可预读状态及首个文件，Compare 可并行预读分支和文件列表。点击可复用两秒内完成的预检，同一目标仍在执行的列表查询可由新视图接管一次。 |
+| 子仓库预览 | `use-module-trail.ts` 管理跨视图的验证和只读状态。`ModuleVisits` 按父仓库和子仓库保留最多四份状态、历史首页和对比结果，分支或提交变更后清空旧结果。Changes 和 Compare 的明细缓存各限制为 8 MiB，预览有效期 45 秒。确认前不读取新文件，验证失败时隐藏预览。写操作重新核对工作树。 |
+| 查找快捷键 | `find-shortcuts.ts` 供 CodeMirror 和 `DiffFindBar` 共用。查找框打开时 Alt+C 切换区分大小写，Alt+V 切换全词匹配。编辑器自身的层叠上下文隔离查找栏，工具栏的弹出菜单显示在查找栏上方。 |
+| 子仓库对比 | `compare-selection.ts` 为只有当前分支的子仓库默认选中工作区。`SubmoduleComparison.tsx` 使用工作树提供的完整提交号，其他分支通过同一引用的 `compareRefs` 获取固定提交号。工作区比较使用 `submoduleChanges` 的空目标，按需读取补丁。 |
 | `gitWorkbench/commits` / `commitStats` / `compareRefs` | 历史翻页（--topo-order，LOG_FORMAT 带 `%an`/`%cn`/`%cI`：行内作者、悬浮卡精确日期（浏览器本地时区））；IDEA 式过滤**下推 git log**（`src/log-filter.ts` 编译 `--author/-i/-E/--grep/--since/--until/pathspec`；**裸 yyyy-mm-dd 展开成 T00:00:00/T23:59:59**——git 对裸日期的时区解析在 Windows 会掉当天提交；语法解析在 `src/client/log-filter-query.ts`，漏斗弹层=**分区页签**（用户 N/日期/路径 N，恒定高度）：作者多选（`authors` RPC，shortlog **跟当前 ref**）+日期预设+**自绘日历**（`calendar.ts` 纯函数网格）+路径目录树**含文件叶子**与扁平搜索（`repoTree` RPC、`searchPaths` 纯函数））——过滤后的页仍是单次连续游走，车道图常驻；ref 选择器支持 `--all` 全部分支（哨兵，宿主/客户端各一份字面量）；git 失败透 `error` 字段（§6.13）；单提交视图 / 两分支对比 |
 | `gitWorkbench/fileImage` | 文件页里的图片预览：stat 卡 4MB（`IMAGE_BYTE_CAP`）→ readFile → `sniffImage` 按**格式规范的魔数**判定 → base64。扩展名从不做判据，只做"值不值得问一次"的提示（`shouldAskForImage`：binary 无条件问；tooLarge 才看名字，因为文本护栏 2MB 比图片上限小）。表里只收**浏览器能在 `<img>` 里画出来的** 8 种（PNG/JPEG/GIF/WebP/BMP/ICO/AVIF/SVG）——TIFF、HEIC 故意不收：认出来也只会承诺一张画不出的图 |
 | `gitWorkbench/revImage` | diff 窗格里的图片（变更 / 历史 / 对比）：`<rev>:<path>` 走 `git cat-file -s` 卡 4MB → `git cat-file blob` 取**字节**（`gitBytes()`，`git()` 的 UTF-8 解码会把 PNG 解坏）→ 同一个 `sniffImage`。`rev` 为空表示索引；不经文件系统，所以不过路径锁，git 自己就是边界。读哪个 rev 由客户端 `image-source.ts` 按页签与状态决定：变更页读工作区（`fileImage`）、删除的读 HEAD；历史页读该提交、删除的读**第一父提交**（`<hash>^` 不在 `isRefName` 的字母表里，父 hash 由抽屉手上的 commit 提供）；对比页读 head、删除的读 base。SVG 是文本、`binary` 为假，仍走文本 diff |
 | `gitWorkbench/styleGet` / `styleSet` | 背景/CSS 两作用域读写 |
+
+## 子模块导航和大列表
+
+- `moduleEntry` 先确认父仓库索引中的 gitlink，再从子仓库一次读取根目录、HEAD 和当前分支。Compare 可提前加载工作区文件列表，等分支信息确定后才显示。相同父仓库、子仓库、分支和提交可使用 45 秒内的分支信息预览，快速检查不延长分支信息有效期。Changes 预览的文件在校验通过前只读。
+- 切回已访问的模块时，`SidePreviewCache` 只保存成功读取的文件快照。仓库核对通过后，`moduleFileMatches` 比较磁盘原始字节与快照的版本。匹配时可以先编辑，代码块操作仍需等待最新补丁。保存有独立的版本校验。
+- Files 的目录与搜索共用 `useRowWindow`。大列表搜索分批执行，换查询会取消旧任务。History 换仓库、分支或筛选条件时取消旧分页请求，迟到的结果不能解除新请求的加载状态。
+- 行内差异的左右行号分别来自原文和工作区。`inline-gutter.ts` 按可见行查询 CodeMirror 的变更块，删除内容在只读子编辑器中渲染，行号按它的换行高度和滚动位置绘制。Git 补丁按整行对齐，只有编辑时的字符差异使用深色词级底纹。
+- `ChunkedTokens` 用不可变行数组的身份识别文档版本。换版本后只有首块逐行相同才复用它的着色和语法状态。只比块首和块尾会让文件中间新编辑的字符串沿用旧颜色，例如 Swagger 注解的参数从常量改成带引号的文本。
 
 ## Core Flow
 ```mermaid

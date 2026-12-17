@@ -30,7 +30,7 @@
  * @module @young1lin/dsh-ui-gitworkbench/write-checked
  */
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 import { renameWithRetry } from './atomic-json.js'
 import { resolveInside } from './path-lock.js'
@@ -48,7 +48,7 @@ export interface WriteResult {
   readonly failure?: OpFailure
   /** A sentence for the user; names the file on the stale path. */
   readonly error?: string
-  /** The file's blob sha after a successful write, for the next save. */
+  /** The blob sha of the bytes this save wrote, for the next save. */
   readonly sha?: string
 }
 
@@ -75,6 +75,21 @@ export interface WriteCheckedIo {
   readonly remove: (path: string) => Promise<void>
   /** Waits the given milliseconds — the rename retry backoff. */
   readonly delay: (ms: number) => Promise<void>
+}
+
+export type ObjectFormat = 'sha1' | 'sha256'
+
+export async function readObjectFormat(git: WriteCheckedIo['git'], cwd: string): Promise<ObjectFormat> {
+  const result = await git(cwd, ['rev-parse', '--show-object-format'])
+  const format = result.stdout.trim()
+  if (result.exitCode === 0 && (format === 'sha1' || format === 'sha256')) return format
+  throw new Error('Could not determine the Git object format')
+}
+
+/** Equivalent to git hash-object --no-filters for the exact bytes in memory.
+ * Reading the path again could pair this buffer with another writer's ID. */
+export function rawBlobSha(bytes: Buffer, format: ObjectFormat): string {
+  return createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
 }
 
 /**
@@ -124,16 +139,14 @@ async function writeChecked(
     return { ok: false, failure: 'invalid', error: error instanceof Error ? error.message : String(error) }
   }
 
-  // Encoding before anything else, because it is a permanent property of the
-  // file rather than a race. The buffer reached the browser as a UTF-8 decode
-  // of these bytes; for a file in any other encoding that decode was LOSSY,
-  // and writing the result back replaces every non-ASCII byte in the file —
-  // including the lines nobody edited. The client withholds the editor for
-  // such a file, and this refuses the write regardless, because a client's
-  // word is not what this RPC trusts.
+  // A new file has no disk hash to identify the object format. Resolve it
+  // before testing for absence to keep the existence check close to the write.
+  const creationFormat = expectedSha === '' ? await readObjectFormat(io.git, cwd) : undefined
   let current: string
   const present = await io.exists(target)
   if (present) {
+    // A lossy UTF-8 decode can rewrite even untouched lines. Enforce the
+    // encoding check here independently of the editor's read-only guard.
     let bytes: Buffer
     try {
       bytes = await io.readBytes(target)
@@ -169,13 +182,15 @@ async function writeChecked(
     return { ok: false, failure: 'stale', error: staleMessage(path, expectedSha, current) }
   }
 
+  const format = creationFormat ?? (current.length === 64 ? 'sha256' : 'sha1')
+  const bytes = Buffer.from(text, 'utf8')
   // Atomic write: stage the bytes beside the target (same directory, so the
   // rename stays inside one filesystem), then rename over it with the shared
   // Windows-EPERM retry. The buffer is written as bytes exactly as received —
   // no newline translation anywhere in this path.
   const tmp = `${target}.gwtmp-${randomBytes(6).toString('hex')}`
   try {
-    await io.writeBytes(tmp, Buffer.from(text, 'utf8'))
+    await io.writeBytes(tmp, bytes)
     await renameWithRetry(io.rename, io.delay, tmp, target)
   } catch (error) {
     // The write did not land; the temp must not linger in the tree as a
@@ -187,16 +202,7 @@ async function writeChecked(
     }
   }
 
-  // The sha the NEXT save is checked against, read back from the file that is
-  // now on disk.
-  const after = await io.git(cwd, ['hash-object', '--no-filters', '--', path])
-  if (after.exitCode !== 0) {
-    return {
-      ok: false, failure: 'unknown',
-      error: `${path} was written but its new sha could not be read (exit ${after.exitCode})${after.stderr.length > 0 ? `: ${after.stderr}` : ''}`,
-    }
-  }
-  return { ok: true, sha: after.stdout.trim() }
+  return { ok: true, sha: rawBlobSha(bytes, format) }
 }
 
 /**

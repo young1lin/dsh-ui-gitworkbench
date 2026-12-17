@@ -146,6 +146,12 @@ describe('settledTicks', () => {
     expect(settledTicks([file('a.ts', false, true)], pending).size).toBe(0)
   })
 
+  it('trusts the post-write index for a gitlink with only dirty child files', () => {
+    const pending = new Map<string, TickAction>([['backend', 'stage']])
+    const files = [file('backend', false, true)]
+    expect(settledTicks(files, pending, 'after-write').get('backend')).toBe('stage')
+  })
+
   it('settles an unstage once the index no longer holds the file', () => {
     const pending = new Map<string, TickAction>([['a.ts', 'unstage']])
     expect(settledTicks([file('a.ts', false, true)], pending).get('a.ts')).toBe('unstage')
@@ -167,6 +173,24 @@ describe('settledTicks', () => {
 describe('nextBatch', () => {
   it('has nothing to say about an empty queue', () => {
     expect(nextBatch([])).toBe(null)
+  })
+
+  it.each(['stage', 'unstage'] as const)('sends only the final %s for repeated clicks on one path', action => {
+    const path = 'file.ts'
+    expect(nextBatch([
+      { path, action },
+      { path, action: action === 'stage' ? 'unstage' : 'stage' },
+      { path, action },
+    ])).toEqual({ action, paths: [path] })
+  })
+
+  it('respects a later file click that overrides part of a queued directory action', () => {
+    expect(nextBatch([
+      { path: 'src/a.ts', action: 'stage' },
+      { path: 'src/b.ts', action: 'stage' },
+      { path: 'src/c.ts', action: 'stage' },
+      { path: 'src/b.ts', action: 'unstage' },
+    ])).toEqual({ action: 'stage', paths: ['src/a.ts', 'src/c.ts'] })
   })
 
   it('takes every entry that shares the first action, past an opposite one', () => {

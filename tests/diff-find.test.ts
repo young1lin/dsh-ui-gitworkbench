@@ -3,6 +3,29 @@ import { describe, expect, it } from 'vitest'
 import { currentColIn, findInSides, findInTexts, formatHits, nearestHit, overlayHits, rowHitRanges, stepHit } from '../src/client/diff-find.ts'
 import { MATCH_CAP } from '../src/client/search-count.ts'
 
+describe('find options', () => {
+  it('uses the same case and word rules for navigation and paint across both columns', () => {
+    const text = 'dto DTO dtoId dto_2 中dto dto.'
+    const onlyCase = { caseSensitive: true, wholeWord: false }
+    const onlyWord = { caseSensitive: false, wholeWord: true }
+    const both = { caseSensitive: true, wholeWord: true }
+    expect(findInTexts([text], 'dto', undefined, onlyCase).hits).toHaveLength(5)
+    expect(rowHitRanges(text, 'dto', onlyWord)).toEqual([[0, 3], [4, 7], [25, 28]])
+    const hits = [{ row: 0, col: 0 }, { row: 0, col: 25 }]
+    expect(findInTexts([text], 'dto', undefined, both).hits).toEqual(hits)
+    expect(rowHitRanges(text, 'dto', both)).toEqual([[0, 3], [25, 28]])
+    expect(findInSides(['DTO dto'], [text], 'dto', 2, both)).toEqual({
+      hits: [{ row: 0, col: 4, side: 'left' }, { row: 0, col: 0, side: 'right' }], capped: true,
+    })
+  })
+
+  it('keeps punctuation literal and respects non-ASCII word boundaries', () => {
+    const words = { caseSensitive: false, wholeWord: true }
+    expect(rowHitRanges('右边 右_ 右', '右', words)).toEqual([[6, 7]])
+    expect(rowHitRanges('a.b.c', '.', words)).toEqual([[1, 2], [3, 4]])
+  })
+})
+
 describe('findInTexts', () => {
   it('finds every literal, case-insensitive, non-overlapping match with its row and column', () => {
     const texts = ['const test = 1', 'no hits here', '  Test(); TEST', 'tttest']

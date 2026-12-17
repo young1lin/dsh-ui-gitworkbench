@@ -73,13 +73,31 @@
 .line[data-quote-current] { box-shadow: inset 2px 0 var(--gs-accent); }
 
 .sidePane[data-inline] .sideScroll { overflow: hidden; display: flex; }
+/* A saved Git patch supplies whole lines. Reserve the stronger word tint
+   for the editor's character-level changes while typing. */
+.sidePane[data-saved-patch] .cmHost :global(.cm-merge-b) :global(.cm-changedText) { background: transparent; }
 .sideCols[data-inline] { width: 100%; height: 100%; min-height: 0; }
 .sideCols[data-inline] .sideColRight { width: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .cmHost[data-inline] { flex: 1 1 0; min-height: 0; overflow: hidden; }
 .cmHost[data-inline] > :global(.cm-editor) { height: 100%; }
 .cmHost[data-inline] > :global(.cm-editor) > :global(.cm-scroller) { overflow: auto; }
-.cmHost :global(.cm-gwRemoved) { box-shadow: inset 2px 0 var(--gs-del); background: var(--gs-del-line); width: max-content; min-width: 100%; }
-.codeQuoteHost[data-wrap] .cmHost :global(.cm-gwRemoved) { width: 100%; min-width: 0; }
+.cmHost[data-inline] > :global(.cm-editor) > :global(.cm-scroller) > :global(.cm-gutters) { padding-right: 0; }
+.cmHost :global(.cm-gwRemoved) { background: var(--gs-del-line); width: max-content; min-width: 100%; overflow: hidden; }
+.cmHost[data-wrap] :global(.cm-gwRemoved) { width: 100%; min-width: 0; }
+/* Only the outer editor scrolls horizontally. Large deletions keep a bounded
+   vertical viewport so they cannot paint over the following insertion. */
+.cmHost :global(.cm-gwRemoved) > :global(.cm-editor) { height: 100%; }
+.cmHost :global(.cm-gwRemoved) :global(.cm-scroller) { overflow: hidden auto; }
+.cmHost :global(.cm-gwNumbers) { font-variant-numeric: tabular-nums; }
+.cmHost :global(.cm-gwRow) {
+  display: grid; grid-template-columns: 1fr 1fr 1.5em; width: 100%;
+  column-gap: 8px; padding-left: 5px; box-sizing: border-box; text-align: right;
+}
+.cmHost :global(.cm-gwRow) > :last-child { text-align: center; }
+.cmHost :global(.cm-gwAddedNumber) { background: var(--gs-add-line); color: var(--gs-add); }
+.cmHost :global(.cm-gwOldNumbers) {
+  position: relative; overflow: hidden; height: 100%; background: var(--gs-del-line); color: var(--gs-del);
+}
 
 /* Sent references use the public conversation text-node slot, outside the drawer. */
 .referenceInline { display: inline; }

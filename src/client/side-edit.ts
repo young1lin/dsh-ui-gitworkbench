@@ -35,6 +35,7 @@ export interface WriteResult {
 export interface EditSides {
   readonly targetText: string
   readonly targetSha: string
+  readonly submodule?: true
   /** Host's word that the working-tree file is not valid UTF-8. Optional so a
    *  payload from a host half older than this client reads as "fine" rather
    *  than as a refusal it cannot explain. */
@@ -72,9 +73,10 @@ export function isDirty(edit: EditState): boolean {
   return edit.armed && edit.buffer !== edit.baseText
 }
 
-export type ArmRefusal = 'encoding' | 'mixed' | 'cr'
+export type ArmRefusal = 'submodule' | 'encoding' | 'mixed' | 'cr'
 
 export function armRefusal(sides: EditSides, ending: LineEnding | null = lineEndingOf(sides.targetText)): ArmRefusal | null {
+  if (sides.submodule) return 'submodule'
   if (sides.lossyEncoding === true) return 'encoding'
   if (ending === 'mixed') return 'mixed'
   return ending === 'CR' ? 'cr' : null

@@ -20,7 +20,8 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type RefObject } from 'react'
 
-import { EMPTY_FIND, nearestHit, stepHit, type FindHit, type FindIndex } from './diff-find.ts'
+import { EMPTY_FIND, nearestHit, stepHit, type FindHit, type FindIndex, type FindOptions } from './diff-find.ts'
+import { findOptionShortcut, type FindOption } from './find-shortcuts.ts'
 import { scrollTopFor } from './diff-nav.ts'
 import { DIFF_GRID_PAD_TOP, DIFF_ROW_H } from './row-window.ts'
 
@@ -31,6 +32,8 @@ const FIND_IDLE_MS = 180
 export interface DiffFind {
   readonly open: boolean
   readonly query: string
+  readonly options: FindOptions
+  readonly toggle: (option: FindOption) => void
   readonly index: FindIndex
   /** Index into `index.hits` of the hit the reader is on; -1 for none. */
   readonly current: number
@@ -57,13 +60,17 @@ export interface DiffFind {
  *   `DIFF_ROW_H` tall and the arithmetic is exact.
  */
 export function useDiffFind(
-  walk: (query: string) => FindIndex,
+  walk: (query: string, options: FindOptions) => FindIndex,
   scrollRef: MutableRefObject<HTMLDivElement | null>,
   firstRow: number,
   rowTop: MutableRefObject<((index: number) => number) | undefined>,
 ): DiffFind {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [options, setOptions] = useState<FindOptions>({ caseSensitive: false, wholeWord: false })
+  const toggle = useCallback((option: FindOption) => {
+    setOptions(previous => ({ ...previous, [option]: !previous[option] }))
+  }, [])
   const [index, setIndex] = useState<FindIndex>(EMPTY_FIND)
   const [current, setCurrent] = useState(-1)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -81,12 +88,12 @@ export function useDiffFind(
       return
     }
     const id = window.setTimeout(() => {
-      const found = walk(query)
+      const found = walk(query, options)
       setIndex(found)
       setCurrent(nearestHit(found.hits, firstRowRef.current))
     }, FIND_IDLE_MS)
     return () => { window.clearTimeout(id) }
-  }, [open, query, walk])
+  }, [open, query, options, walk])
 
   // Bring the current hit into view, when it is not already. A hit the reader
   // can see is left where it is: jumping the scroll under a visible match
@@ -131,11 +138,21 @@ export function useDiffFind(
   }, [index])
 
   const onPaneKeyDown = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
+    const option = open && findOptionShortcut(event.nativeEvent)
+    if (option) {
+      const target = event.target
+      if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target)) return
+      if (target !== inputRef.current && target.closest('input, textarea, select, [contenteditable="true"]')) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) toggle(option)
+      return
+    }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key === 'f' || event.key === 'F')) {
       event.preventDefault()
       show()
     }
-  }, [show])
+  }, [open, show, toggle])
 
   const onInputKeyDown = useCallback((event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
@@ -148,7 +165,7 @@ export function useDiffFind(
   }, [step, close])
 
   return {
-    open, query, index, current,
+    open, query, options, toggle, index, current,
     currentHit: index.hits[current] ?? null,
     inputRef, setQuery, show, close, step, onPaneKeyDown, onInputKeyDown,
   }

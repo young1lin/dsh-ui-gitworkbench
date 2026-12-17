@@ -24,27 +24,19 @@ import type { DirEntry } from './dir-tree.ts'
 
 /** One rendered row of the browser's tree. */
 export interface FileRow {
-  /** `more` is the "and N others" marker a capped directory ends with. */
-  readonly kind: 'dir' | 'file' | 'more'
+  readonly kind: 'dir' | 'file'
   /** Repo-relative path — for a file row, what gets opened. */
   readonly path: string
   /** What the row shows: the last segment, or the whole path in a search. */
   readonly name: string
-  /** Indent level; 0 at the top. */
   readonly depth: number
-  /** Whether this directory is expanded. Always false on a file row. */
   readonly open: boolean
-  /** On a `more` row: how many entries the cap held back. */
-  readonly hidden?: number
-  /**
-   * On a `more` row: what it is holding back.
-   *
-   * A directory can end with both markers — too many subdirectories AND too
-   * many files — and they sit at the same depth under the same prefix, so
-   * without this they are indistinguishable, including to the key the renderer
-   * builds from a row.
-   */
-  readonly more?: 'dirs' | 'files'
+}
+
+/** The scroller needs a total height, but only the visible rows need objects. */
+export interface FileRows {
+  readonly length: number
+  slice(start: number, end: number): readonly FileRow[]
 }
 
 /**
@@ -55,76 +47,88 @@ export function rootFiles(paths: readonly string[]): readonly string[] {
   return paths.filter(path => path.length > 0 && !path.includes('/')).sort((a, b) => a.localeCompare(b))
 }
 
+/** Find the first position matching a monotone predicate, or the list's end. */
+function lowerBound(length: number, matches: (i: number) => boolean): number {
+  let low = 0
+  let high = length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (matches(mid)) high = mid
+    else low = mid + 1
+  }
+  return low
+}
+
+/** Both buildDirTree and attachReads order children by localeCompare. Two
+ * distinct paths can collate equally, so confirm the exact name in that run. */
+function childIndex(dirs: readonly DirEntry[], name: string): number {
+  const first = lowerBound(dirs.length, i => dirs[i]!.name.localeCompare(name) >= 0)
+  for (let i = first; i < dirs.length && dirs[i]!.name.localeCompare(name) === 0; i++) {
+    if (dirs[i]!.name === name) return i
+  }
+  return -1
+}
+
 /**
- * Flatten the tree into the rows to render.
- *
- * Directories come before files at every level — the shape every file tree
- * has — and a directory's contents appear only while it is expanded. An entry
- * in `expanded` whose parent is closed contributes nothing: expansion is only
- * meaningful along a path that is itself visible.
- *
- * @param tree - top-level directories from {@link buildDirTree}.
- * @param roots - root-level files from {@link rootFiles}.
- * @param expanded - paths of the directories the reader has opened.
- * @param cap - most SUBDIRECTORIES and most files rendered per directory; the
- *              rest become one `more` row each. Each row is a button and two
- *              icons, so the cost is the DOM rather than this walk, and one
- *              click must not be able to put an unbounded number of them
- *              there. Capping files alone was not enough: a directory holding
- *              6,000 subdirectories froze the tab for 628ms on expanding it,
- *              measured, and that grows with the directory. Both caps have the
- *              same escape hatch — the search box, which reads the whole path
- *              list and ignores the tree. Omit for no cap.
+ * Keep consecutive siblings as a single range. An expanded child splits that
+ * range to insert its contents. Even in a directory of thousands of entries
+ * this only visits expanded branches, then materialises the requested slice.
  */
 export function treeRows(
   tree: readonly DirEntry[],
   roots: readonly string[],
   expanded: ReadonlySet<string>,
-  cap = Number.POSITIVE_INFINITY,
-): readonly FileRow[] {
-  const out: FileRow[] = []
-  /** Emit a directory's files, then the marker if the cap bit. */
-  const files = (names: readonly string[], prefix: string, depth: number): void => {
-    const shown = names.length > cap ? names.slice(0, cap) : names
-    for (const name of shown) {
-      out.push({ kind: 'file', path: `${prefix}${name}`, name, depth, open: false })
-    }
-    if (names.length > shown.length) {
-      out.push({
-        kind: 'more',
-        path: prefix,
-        name: '',
-        depth,
-        open: false,
-        hidden: names.length - shown.length,
-        more: 'files',
-      })
-    }
+): FileRows {
+  const byParent = new Map<string, string[]>()
+  for (const path of expanded) {
+    const slash = path.lastIndexOf('/')
+    const parent = slash === -1 ? '' : path.slice(0, slash)
+    const names = byParent.get(parent) ?? []
+    names.push(path.slice(slash + 1))
+    byParent.set(parent, names)
   }
-  const walk = (dirs: readonly DirEntry[], prefix: string, depth: number): void => {
-    const shown = dirs.length > cap ? dirs.slice(0, cap) : dirs
-    for (const dir of shown) {
-      const open = expanded.has(dir.path)
-      out.push({ kind: 'dir', path: dir.path, name: dir.name, depth, open })
-      if (!open) continue
-      walk(dir.children, `${dir.path}/`, depth + 1)
-      files(dir.files, `${dir.path}/`, depth + 1)
-    }
-    if (dirs.length > shown.length) {
-      out.push({
-        kind: 'more',
-        path: prefix,
-        name: '',
-        depth,
-        open: false,
-        hidden: dirs.length - shown.length,
-        more: 'dirs',
-      })
-    }
+
+  const ranges: { start: number; end: number; row: (offset: number) => FileRow }[] = []
+  let length = 0
+  function range(count: number, row: (offset: number) => FileRow): void {
+    if (!count) return
+    ranges.push({ start: length, end: length + count, row })
+    length += count
   }
-  walk(tree, '', 0)
-  files(roots, '', 0)
-  return out
+  function walk(dirs: readonly DirEntry[], files: readonly string[], parent: string, depth: number): void {
+    const open = (byParent.get(parent) ?? []).map(name => childIndex(dirs, name))
+      .filter(i => i >= 0).sort((a, b) => a - b)
+    const siblings = (start: number, end: number) => range(end - start, offset => {
+      const { path, name } = dirs[start + offset]!
+      return { kind: 'dir', path, name, depth, open: expanded.has(path) }
+    })
+    let start = 0
+    for (const index of open) {
+      siblings(start, index + 1)
+      const child = dirs[index]!
+      walk(child.children, child.files, child.path, depth + 1)
+      start = index + 1
+    }
+    siblings(start, dirs.length)
+    range(files.length, offset => {
+      const name = files[offset]!
+      return { kind: 'file', path: parent ? `${parent}/${name}` : name, name, depth, open: false }
+    })
+  }
+  walk(tree, roots, '', 0)
+  return {
+    length,
+    slice(start, end) {
+      const out: FileRow[] = []
+      let i = lowerBound(ranges.length, index => ranges[index]!.end > start)
+      for (let n = start; n < Math.min(end, length); n++) {
+        if (n >= ranges[i]!.end) i++
+        const part = ranges[i]!
+        out.push(part.row(n - part.start))
+      }
+      return out
+    },
+  }
 }
 
 /**
@@ -138,28 +142,27 @@ export function ancestorsOf(path: string): readonly string[] {
   return out
 }
 
-/**
- * Search the repository's files, case-insensitively over the whole path.
- *
- * Each hit carries its full path as its name: a flat list of bare filenames
- * cannot be told apart, and a repository usually holds several `index.ts`.
- *
- * @param paths - repo-relative paths as `repoTree` returned them.
- * @param needle - raw search text; blank matches nothing.
- * @param cap - most rows to return, so a one-letter search cannot render the
- *              whole repository.
- */
-export function searchRows(paths: readonly string[], needle: string, cap: number): readonly FileRow[] {
-  const n = needle.trim().toLowerCase()
-  if (n.length === 0) return []
-  const out: FileRow[] = []
-  for (const path of paths) {
-    if (out.length >= cap) break
-    if (path.toLowerCase().includes(n)) {
-      out.push({ kind: 'file', path, name: path, depth: 0, open: false })
-    }
+/** Search full paths in bounded batches, keeping only references to matching
+ * paths. The caller can cancel a query between batches by dropping the scan. */
+export function searchRows(paths: readonly string[], query: string) {
+  const needle = query.trim().toLowerCase()
+  const hits: string[] = []
+  let cursor = needle ? 0 : paths.length
+  return {
+    scan(batch: number): FileRows | undefined {
+      const end = Math.min(cursor + batch, paths.length)
+      while (cursor < end) {
+        const path = paths[cursor++]!
+        if (path.toLowerCase().includes(needle)) hits.push(path)
+      }
+      if (cursor < paths.length) return undefined
+      return {
+        length: hits.length,
+        slice: (start, end) => hits.slice(start, end)
+          .map(path => ({ kind: 'file', path, name: path, depth: 0, open: false })),
+      }
+    },
   }
-  return out
 }
 
 /** What `git ls-files --others --ignored --exclude-standard --directory`

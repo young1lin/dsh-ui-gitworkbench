@@ -44,7 +44,7 @@
 import { randomBytes } from 'node:crypto'
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import type { Readable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolRunContext, type ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
@@ -64,7 +64,7 @@ import { runApplyBlocks, sha1Hex, type ApplyBlocksIo } from './apply-blocks.js'
 /** Structural twin of @deepseek-ai/dsh-util-values' JsonValue (not re-exported by dsh-tools). */
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 import { saveJsonAtomic } from './atomic-json.js'
-import { runWriteChecked, type WriteCheckedIo, type WriteResult } from './write-checked.js'
+import { rawBlobSha, readObjectFormat, runWriteChecked, type ObjectFormat, type WriteCheckedIo, type WriteResult } from './write-checked.js'
 import { CommitPayloadCache, cacheKey } from './commit-cache.js'
 import {
   NETWORK_GRACE_MS, NON_INTERACTIVE_ENV, capBranches, capStderr, classifyFailure,
@@ -97,6 +97,8 @@ import { diffTooLarge, targetTooLarge, SIDE_BYTE_CAP, SIDE_LINE_CAP } from './si
 import { IMAGE_BYTE_CAP, sniffImage } from './image-sniff.js'
 import { LOG_FORMAT, parseLog, type GitCommit } from './git-log.js'
 import { DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG } from './diff-context.js'
+import { readModuleEntry, readSubmodule } from './submodule.js'
+import type { ModuleEntry, SubmoduleRequest, SubmoduleResult } from './submodule-contract.js'
 import { emptyLogFilter, logFilterArgs, type LogFilter } from './log-filter.js'
 import { parseShortlog, type AuthorEntry } from './shortlog.js'
 import {
@@ -245,8 +247,10 @@ export interface FileSides {
   readonly diffSha: string
   /** Whole right-hand text, the editor's initial buffer. */
   readonly targetText: string
-  /** Blob sha of the right-hand side; '' when it does not exist. */
+  /** Blob or submodule commit sha of the right-hand side, '' when missing. */
   readonly targetSha: string
+  /** A gitlink represents a commit, never an editable text file. */
+  readonly submodule?: true
   readonly binary: boolean
   /** True when the file is past the size guard; the client shows the old view. */
   readonly tooLarge: boolean
@@ -339,6 +343,7 @@ export class GitWorkbenchService extends TypertRemoteService {
   private readonly branchReads = new WorkbenchReads<RepositoryBranches, RepositoryVersion>(this.readBudget, value => value.complete)
   private readonly syncReads = new WorkbenchReads<Tracking & { hasRemote: boolean }, RepositoryVersion>(this.readBudget, () => true)
   private readonly sideReads = new WorkbenchReads<FileSides, RepositoryVersion>(this.readBudget, () => false)
+  private readonly rootReads = new WorkbenchReads<string, never>(new WorkbenchReadBudget(4), () => false)
   private readonly diffReads = new WorkbenchReads<{ readonly diff: string }, RepositoryVersion>(this.readBudget, () => false)
 
   /**
@@ -366,6 +371,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       this.branchReads.dispose()
       this.syncReads.dispose()
       this.sideReads.dispose()
+      this.rootReads.dispose()
       this.diffReads.dispose()
     })
     this.registerWorktreeTools(ctx)
@@ -612,10 +618,9 @@ export class GitWorkbenchService extends TypertRemoteService {
   }
 
   private async readWorktreeStats(root: string, signal: AbortSignal): Promise<WorkbenchStats> {
-    const [statusInfo, numstat, revInfo] = await Promise.all([
+    const [statusInfo, numstat] = await Promise.all([
       this.git(root, ['--no-optional-locks', 'status', '--porcelain=v1', '--branch', '--untracked-files=all'], signal),
       this.git(root, ['diff', 'HEAD', '--numstat'], signal),
-      this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD'], signal),
     ])
     if (statusInfo.exitCode !== 0) {
       const detail = statusInfo.stderr.length > 0 ? `: ${statusInfo.stderr}` : ''
@@ -635,22 +640,13 @@ export class GitWorkbenchService extends TypertRemoteService {
     // synthesizes the one segment the reader has actually opened.
     await this.fillUntracked(root, files, signal)
 
-    let branch = revInfo.stdout.trim()
-    let detached = false
-    if (branch === 'HEAD' || branch.length === 0) {
-      // rev-parse names nothing before the first commit, but symbolic-ref
-      // still resolves an unborn branch: a fresh `git init` shows its branch
-      // name in the chip rather than a detached hash or a blank.
-      const sym = (await this.git(root, ['symbolic-ref', '--short', 'HEAD'], signal)).stdout.trim()
-      if (sym.length > 0) {
-        branch = sym
-      } else {
-        detached = true
-        const short = (await this.git(root, ['rev-parse', '--short', 'HEAD'], signal)).stdout.trim()
-        branch = short.length > 0 ? short : ''
-      }
-    }
-    const { ahead, behind } = parseBranch(statusInfo.stdout)
+    // One porcelain header describes both the branch and its tracking
+    // counts. Only a detached HEAD needs another Git call for its label.
+    const tracking = parseTracking(statusInfo.stdout)
+    const { ahead, behind, detached } = tracking
+    const branch = detached
+      ? (await this.git(root, ['rev-parse', '--short', 'HEAD'], signal)).stdout.trim()
+      : tracking.branch
 
     return {
       // `root` is a real root here, not the cwd fallback: outside a
@@ -697,12 +693,12 @@ export class GitWorkbenchService extends TypertRemoteService {
     const root = await this.rootedDirOf(worktreePath, signal)
     if (typeof base === 'string' && base.length > 0 && typeof head === 'string' && head.length > 0) {
       if (!isRefName(base) || !isRefName(head)) return { diff: '' }
-      const ranged = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', `${base}...${head}`, '--', path], signal)
+      const ranged = await this.git(root, ['--literal-pathspecs', 'diff', '--no-color', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', `${base}...${head}`, '--', path], signal)
       if (ranged.exitCode === 0) return { diff: ranged.stdout }
       // Unrelated histories have no merge base for `A...B` to diff from; the
       // two-tip diff still answers what differs, exactly as `compareRefs` does.
       if (!isNoMergeBaseError(ranged.stderr)) return { diff: '', error: ranged.stderr }
-      const tips = await this.git(root, ['--literal-pathspecs', 'diff', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', base, head, '--', path], signal)
+      const tips = await this.git(root, ['--literal-pathspecs', 'diff', '--no-color', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', base, head, '--', path], signal)
       return tips.exitCode === 0 ? { diff: tips.stdout } : { diff: '', error: tips.stderr }
     }
     if (typeof commit === 'string' && commit.length > 0) {
@@ -712,7 +708,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       if (cached !== undefined) return { diff: cached }
       // `--first-parent` for the same reason as in `commitStats`: without it a
       // merge commit has no diff to show and the pane opens empty.
-      const shown = await this.git(root, ['--literal-pathspecs', 'show', commit, '--first-parent', '--format=', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', '--', path], signal)
+      const shown = await this.git(root, ['--literal-pathspecs', 'show', '--no-color', commit, '--first-parent', '--format=', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, '--no-renames', '--', path], signal)
       if (shown.exitCode !== 0) return { diff: '', error: shown.stderr }
       // Belt and braces for the race where the signal fires as the read
       // settles: an answer nobody is waiting for anymore must not outlive the
@@ -722,7 +718,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       return { diff: shown.stdout }
     }
     return this.diffReads.get(JSON.stringify([root, path]), () => this.changes.version(root), false, signal, async lifetime => {
-      const tracked = await this.git(root, ['diff', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, 'HEAD', '--', path], lifetime)
+      const tracked = await this.git(root, ['--literal-pathspecs', 'diff', '--no-color', DIFF_CONTEXT_ARG, SUBMODULE_SHORT_ARG, 'HEAD', '--', path], lifetime)
       if (tracked.stdout.trim().length > 0) return { diff: tracked.stdout }
       if (!await this.isUntracked(root, path, lifetime)) return { diff: '' }
       return { diff: await untrackedSegment(root, path) ?? '' }
@@ -753,7 +749,7 @@ export class GitWorkbenchService extends TypertRemoteService {
     if (layer !== 'unstaged' && layer !== 'staged') {
       throw new Error(`unknown layer "${String(layer)}"; expected 'unstaged' or 'staged'`)
     }
-    if (typeof path !== 'string' || !isSafeRelativePath(path)) {
+    if (!isSafeFsRelativePath(path)) {
       throw new Error(`unsafe path argument: ${JSON.stringify(path)}`)
     }
     // Repository root, not the session's directory: every path below is
@@ -769,33 +765,88 @@ export class GitWorkbenchService extends TypertRemoteService {
         : this.stagedSides(root, path, lifetime))
   }
 
+  @Remote('moduleEntry')
+  async moduleEntry(worktreePath: string, path: string, signal: AbortSignal): Promise<ModuleEntry> {
+    if (!isSafeFsRelativePath(path)) return { kind: 'unavailable' }
+    try {
+      const root = await this.rootedDirOf(worktreePath, signal)
+      const entry = await this.indexEntry(root, path, signal)
+      if (!entry) return { kind: 'unavailable' }
+      if (entry.mode !== '160000') return { kind: 'file' }
+      return await readModuleEntry(root, path, (cwd, args) => this.git(cwd, args, signal, undefined, undefined,
+        { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' }))
+    } catch {
+      return { kind: 'unavailable' }
+    }
+  }
+
+  /** Authorizes editing a preview only. Saving still checks the disk version again. */
+  @Remote('moduleFileMatches')
+  async moduleFileMatches(worktreePath: string, path: string, expectedSha: string, signal: AbortSignal): Promise<boolean> {
+    if (!worktreePath || !isSafeFsRelativePath(path) || typeof expectedSha !== 'string' ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedSha)) return false
+    try {
+      const root = await this.rootedDirOf(worktreePath, signal)
+      if (relative(root, worktreePath) !== '') return false
+      const marker = await lstat(join(root, '.git'))
+      if (!marker.isFile() && !marker.isDirectory()) return false
+      const full = resolveInside(root, path)
+      const info = await lstat(full)
+      if (!info.isFile() || info.size > SIDE_BYTE_CAP || relative(full, await realpath(full)) !== '') return false
+      const bytes = await readFile(full, { signal })
+      return rawBlobSha(bytes, expectedSha.length === 40 ? 'sha1' : 'sha256') === expectedSha
+    } catch {
+      return false
+    }
+  }
+
+  /** Read inside a gitlink without feeding a multi-file patch to the side editor. */
+  @Remote('submoduleChanges')
+  async submoduleChanges(worktreePath: string, request: SubmoduleRequest, signal: AbortSignal): Promise<SubmoduleResult> {
+    const root = await this.rootedDirOf(worktreePath, signal)
+    // Keep partial clones offline, including Git versions that predate
+    // --no-lazy-fetch. No transport is needed to inspect a local checkout.
+    const local = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' }
+    return readSubmodule(root, request, (cwd, args) => this.git(cwd, args, signal, undefined, undefined, local), untrackedSegment)
+  }
+
   /** The unstaged layer: diff index→worktree, target = the working-tree file.
    *  `full` is that file's absolute path, already through the lock. */
   private async unstagedSides(root: string, path: string, full: string, signal: AbortSignal): Promise<FileSides> {
     // Size guard first, off the stat rather than a read: declining a file past
     // the cap must not mean loading a pathological one whole first. Bytes are
     // all a stat knows; the line half of the guard needs the read below.
-    try {
-      const info = await stat(full)
-      if (info.isFile() && targetTooLarge(info.size, 0)) return { ...emptySides(), tooLarge: true }
-    } catch {
-      // Missing file: deleted in the working tree, which the diff below states.
+    const info = await stat(full).catch(() => null)
+    if (info?.isDirectory()) {
+      const entry = await this.indexEntry(root, path, signal)
+      if (entry?.mode === '160000') {
+        const diff = await this.layerDiffText(root, path, 'unstaged', signal)
+        return gitlinkSides(diff, entry.sha)
+      }
     }
-    let bytes: Buffer | null = null
-    try {
-      bytes = await readFile(full)
-    } catch {
-      bytes = null
-    }
+    if (info?.isFile() && targetTooLarge(info.size, 0)) return { ...emptySides(), tooLarge: true }
+    const bytes = info?.isDirectory() ? null : await readFile(full).catch(() => null)
     if (bytes !== null && isBinaryPrefix(bytes, BINARY_SNIFF_BYTES)) {
-      return { ...emptySides(), binary: true, targetSha: await this.worktreeBlobSha(root, path, signal) }
+      return { ...emptySides(), binary: true, targetSha: await this.worktreeBlobSha(root, bytes, signal) }
     }
     if (bytes !== null && targetTooLarge(bytes.length, countBufferLines(bytes))) {
       return { ...emptySides(), tooLarge: true }
     }
-    const diff = await this.layerDiffText(root, path, 'unstaged', signal)
+    const [diff, targetSha] = await Promise.all([
+      this.layerDiffText(root, path, 'unstaged', signal),
+      bytes === null ? '' : this.worktreeBlobSha(root, bytes, signal),
+    ])
+    if (bytes === null) {
+      if (/^deleted file mode 160000$/m.test(diff)) return gitlinkSides(diff, '')
+      // After staging a removal neither the index nor the working tree has
+      // the gitlink. The empty unstaged tab must still refuse text edits.
+      if (!diff) {
+        const head = await this.git(root, ['--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', path], signal)
+        if (head.stdout.startsWith('160000 ')) return gitlinkSides('', '')
+      }
+    }
     if (binaryDiffOutput(diff)) {
-      return { ...emptySides(), binary: true, targetSha: await this.worktreeBlobSha(root, path, signal) }
+      return { ...emptySides(), binary: true, targetSha }
     }
     // The diff half of the guard, AFTER the artifact exists: the target-side
     // checks above cannot see a worktree-deleted large file (no target to
@@ -806,7 +857,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       diff,
       diffSha: sha1Hex(diff),
       targetText: bytes === null ? '' : bytes.toString('utf8'),
-      targetSha: bytes === null ? '' : await this.worktreeBlobSha(root, path, signal),
+      targetSha,
       binary: false,
       tooLarge: false,
       // Only the unstaged layer can report this, and only it needs to: the
@@ -815,13 +866,21 @@ export class GitWorkbenchService extends TypertRemoteService {
     }
   }
 
-  /** The staged layer: diff HEAD→index, target = the index blob. */
+  /** Keep the index mode with the object ID. A gitlink names a commit in
+   * another repository, so reading it as a blob from this one is incorrect. */
+  private async indexEntry(root: string, path: string, signal: AbortSignal) {
+    const listed = await this.git(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path], signal)
+    const match = /^(\d+) ([0-9a-f]+) 0\t/.exec(listed.stdout)
+    if (match && listed.stdout.slice(match[0].length) === path + '\0') return { mode: match[1], sha: match[2] }
+  }
+
+  /** The staged layer: diff HEAD→index, target = the index entry. */
   private async stagedSides(root: string, path: string, signal: AbortSignal): Promise<FileSides> {
-    // `:path` resolves the stage-0 index entry: the target text when it exists,
-    // and a failed resolution (no entry) is the empty target, not an error.
-    const shown = await this.git(root, ['show', `:${path}`], signal)
-    const sha = (await this.git(root, ['rev-parse', '--verify', '--quiet', `:${path}`], signal)).stdout.trim()
-    const targetText = shown.exitCode === 0 ? shown.stdout : ''
+    const entry = await this.indexEntry(root, path, signal)
+    const sha = entry?.sha ?? ''
+    if (entry?.mode === '160000') return gitlinkSides(await this.layerDiffText(root, path, 'staged', signal), sha)
+    const shown = sha ? await this.git(root, ['cat-file', 'blob', sha], signal) : null
+    const targetText = shown?.exitCode === 0 ? shown.stdout : ''
     const targetBytes = Buffer.from(targetText, 'utf8')
     if (targetText.length > 0 && isBinaryPrefix(targetBytes, BINARY_SNIFF_BYTES)) {
       return { ...emptySides(), binary: true, targetSha: sha }
@@ -830,6 +889,7 @@ export class GitWorkbenchService extends TypertRemoteService {
       return { ...emptySides(), tooLarge: true, targetSha: sha }
     }
     const diff = await this.layerDiffText(root, path, 'staged', signal)
+    if (!entry && /^deleted file mode 160000$/m.test(diff)) return gitlinkSides(diff, '')
     if (binaryDiffOutput(diff)) {
       return { ...emptySides(), binary: true, targetSha: sha }
     }
@@ -850,10 +910,17 @@ export class GitWorkbenchService extends TypertRemoteService {
     }
   }
 
-  /** Blob sha of the working-tree file, '' when git cannot hash it. */
-  private async worktreeBlobSha(root: string, path: string, signal: AbortSignal): Promise<string> {
-    const hashed = await this.git(root, ['hash-object', '--no-filters', '--', path], signal)
-    return hashed.exitCode === 0 ? hashed.stdout.trim() : ''
+  // The repository's object format is constant for the life of its watcher.
+  // A new checkout at the same path must resolve its own format.
+  private readonly objectFormats = new CommitPayloadCache<{ epoch: symbol; format: ObjectFormat }>(12)
+
+  private async worktreeBlobSha(root: string, bytes: Buffer, signal: AbortSignal): Promise<string> {
+    const epoch = this.changes.version(root)?.epoch
+    const cached = this.objectFormats.get(root)
+    if (cached && cached.epoch === epoch) return rawBlobSha(bytes, cached.format)
+    const format = await readObjectFormat((cwd, argv) => this.git(cwd, argv, signal), root)
+    if (epoch) this.objectFormats.set(root, { epoch, format })
+    return rawBlobSha(bytes, format)
   }
 
   /**
@@ -867,9 +934,9 @@ export class GitWorkbenchService extends TypertRemoteService {
    */
   private async layerDiffText(root: string, path: string, layer: 'unstaged' | 'staged', signal: AbortSignal): Promise<string> {
     if (layer === 'staged') {
-      return (await this.git(root, ['diff', '--cached', `-U${FULL_CONTEXT}`, SUBMODULE_SHORT_ARG, '--', path], signal)).stdout
+      return (await this.git(root, ['--literal-pathspecs', 'diff', '--no-color', '--cached', `-U${FULL_CONTEXT}`, SUBMODULE_SHORT_ARG, '--', path], signal)).stdout
     }
-    const diff = (await this.git(root, ['diff', `-U${FULL_CONTEXT}`, SUBMODULE_SHORT_ARG, '--', path], signal)).stdout
+    const diff = (await this.git(root, ['--literal-pathspecs', 'diff', '--no-color', `-U${FULL_CONTEXT}`, SUBMODULE_SHORT_ARG, '--', path], signal)).stdout
     // Untracked files have no index entry, so `git diff` reports nothing for
     // them; the synthesized new-file segment is their unstaged diff. The
     // trailing newline is added here because every diff git prints carries
@@ -1154,7 +1221,7 @@ export class GitWorkbenchService extends TypertRemoteService {
    * `git diff`, which reports nothing for them.
    */
   private async isUntracked(root: string, path: string, signal: AbortSignal): Promise<boolean> {
-    const listed = await this.git(root, ['ls-files', '--', path], signal)
+    const listed = await this.git(root, ['--literal-pathspecs', 'ls-files', '--', path], signal)
     if (listed.exitCode !== 0 || listed.stdout.trim().length > 0) return false
     const head = await this.git(root, ['rev-parse', '--verify', '--quiet', `HEAD:${path}`], signal)
     return head.exitCode !== 0
@@ -2067,7 +2134,8 @@ export class GitWorkbenchService extends TypertRemoteService {
       if (this.folderDiscards.has(root)) return { ok: false, failure: 'unknown', error: 'A folder rollback is already running' }
       this.folderDiscards.add(root)
       try {
-        await runFolderDiscard(root, folder, token, (argv, indexFile) => this.git(root, argv, signal, undefined, undefined, indexFile), signal)
+        await runFolderDiscard(root, folder, token, (argv, indexFile) =>
+          this.git(root, argv, signal, undefined, undefined, indexFile === undefined ? {} : { GIT_INDEX_FILE: indexFile }), signal)
         return { ok: true }
       } finally {
         this.folderDiscards.delete(root)
@@ -2295,7 +2363,10 @@ export class GitWorkbenchService extends TypertRemoteService {
   private async rootedDirOf(worktreePath: string | undefined, signal: AbortSignal): Promise<string> {
     const cwd = await canonicalDirectory(this.cwdOf(worktreePath))
     if (this.changes.isRepository(cwd)) return cwd
-    return canonicalDirectory(await rootedDir((dir, argv) => this.git(dir, argv, signal), cwd))
+    // Join concurrent first reads before the watcher is ready. No root is
+    // retained across calls, so a later git init can still change the answer.
+    return this.rootReads.get(cwd, () => undefined, false, signal, async lifetime =>
+      canonicalDirectory(await rootedDir((dir, argv) => this.git(dir, argv, lifetime), cwd)))
   }
 
   /**
@@ -2309,7 +2380,7 @@ export class GitWorkbenchService extends TypertRemoteService {
    * @param graceMs - override for network operations, which wait on a remote
    *                  rather than on the disk.
    */
-  private async git(cwd: string, argv: readonly string[], signal: AbortSignal, graceMs = 30_000, runtimeMs: number = GIT_RUNTIME_MS, indexFile?: string): Promise<GitResult> {
+  private async git(cwd: string, argv: readonly string[], signal: AbortSignal, graceMs = 30_000, runtimeMs: number = GIT_RUNTIME_MS, env: Readonly<Record<string, string>> = {}): Promise<GitResult> {
     // Compose the caller's abort with the runtime deadline: the subprocess
     // layer reacts to aborts but owns no deadline of its own, so without this
     // a wedged read ran until the browser disconnected. Whichever fires
@@ -2327,7 +2398,7 @@ export class GitWorkbenchService extends TypertRemoteService {
         stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
         graceMs,
         signal: deadline.signal,
-        env: { ...NON_INTERACTIVE_ENV, ...indexFile === undefined ? {} : { GIT_INDEX_FILE: indexFile } },
+        env: { ...NON_INTERACTIVE_ENV, ...env },
       })
       const [stdout, stderr, outcome] = await Promise.all([
         readAll(handle.stdout),
@@ -2540,6 +2611,15 @@ function emptySides(): FileSides {
   return { diff: '', diffSha: sha1Hex(''), targetText: '', targetSha: '', binary: false, tooLarge: false, lossyEncoding: false }
 }
 
+/** For a moved checkout the right-hand commit differs from the index.
+ * Preserve Git's dirty marker in the summary but keep it out of the ID. */
+function gitlinkSides(diff: string, indexSha: string): FileSides {
+  const target = /^\+Subproject commit ([0-9a-f]+)(-dirty)?$/m.exec(diff)
+  const targetSha = target?.[1] ?? indexSha
+  const targetText = targetSha ? `Subproject commit ${targetSha}${target?.[2] ?? ''}\n` : ''
+  return { ...emptySides(), submodule: true, diff, diffSha: sha1Hex(diff), targetSha, targetText }
+}
+
 /**
  * Whether a diff git printed says `Binary files … differ` instead of hunks.
  * The line starts at column 0 — inside a hunk every body line carries a
@@ -2571,13 +2651,5 @@ function worktreeTotals(files: readonly GitFile[]) {
     else modifiedFiles++
   }
   return { addedLines, deletedLines, addedFiles, deletedFiles, modifiedFiles }
-}
-
-function parseBranch(stdout: string): { ahead: number; behind: number } {
-  const header = stdout.split('\n').find(line => line.startsWith('##'))
-  if (header === undefined) return { ahead: 0, behind: 0 }
-  const ahead = /ahead (\d+)/.exec(header)
-  const behind = /behind (\d+)/.exec(header)
-  return { ahead: ahead ? Number.parseInt(ahead[1], 10) : 0, behind: behind ? Number.parseInt(behind[1], 10) : 0 }
 }
 

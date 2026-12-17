@@ -68,7 +68,7 @@ describe('windowed pane spacers', () => {
     // here on purpose.
     const counts: Record<string, number> = {}
     for (const spacer of spacers) counts[spacer.file] = (counts[spacer.file] ?? 0) + 1
-    expect(counts).toEqual({ 'CommitHistory.tsx': 2, 'DiffViews.tsx': 2, 'WorkbenchControls.tsx': 2 })
+    expect(counts).toEqual({ 'CommitHistory.tsx': 2, 'DiffViews.tsx': 2, 'FileBrowser.tsx': 2, 'SubmoduleTree.tsx': 2, 'WorkbenchControls.tsx': 2 })
     for (const spacer of spacers) expect(spacer.tag.length, spacer.tag).toBeLessThan(200)
   })
 

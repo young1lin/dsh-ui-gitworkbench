@@ -220,3 +220,25 @@ export function overlayRanges(
   }
   return out
 }
+
+/** Split a combined `git diff` into path -> its segment text. */
+export function splitDiff(diff: string): Map<string, string> {
+  const out = new Map<string, string>()
+  if (diff.length === 0) return out
+  for (const part of diff.split(/(?=^diff --git )/m)) {
+    if (part.length === 0) continue
+    const path = extractDiffPath(part)
+    if (path.length > 0) out.set(path, part)
+  }
+  return out
+}
+
+function extractDiffPath(part: string): string {
+  const firstLine = part.split('\n')[0] ?? ''
+  const match = /\sb\/(.+)$/.exec(firstLine)
+  if (match !== null) return match[1]
+  const rename = /^rename to (.+)$/m.exec(part)
+  if (rename !== null) return rename[1]
+  const del = /\ba\/(.+)$/.exec(firstLine)
+  return del !== null ? del[1] : ''
+}

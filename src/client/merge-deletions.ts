@@ -1,16 +1,17 @@
 import { getChunks, getOriginalDoc } from '@codemirror/merge'
 import { EditorView, ViewPlugin, type DecorationSet, type WidgetType, type ViewUpdate } from '@codemirror/view'
 import type { Extension, Text } from '@codemirror/state'
+import { inlineNumbers, RemovedNumbers, REMOVED_ROWS, ROW_HEIGHT } from './inline-gutter.ts'
 
 /** Adapt the merge library's visible deletion widgets to bounded CodeMirror views.
  *  Only public decoration/widget interfaces are used; the library still owns
  *  chunks, incremental diffing, placement, folding and unchanged-line expansion. */
-export function virtualDeletions(mount: (host: HTMLElement, text: string, startLine: number, at: number, basis: string) => EditorView): Extension {
-  const wrapped = new WeakSet<WidgetType>()
+export function virtualDeletions(mount: (host: HTMLElement, text: string, startLine: number, at: number, basis: string, numbers: RemovedNumbers) => EditorView): Extension {
+  const wrapped = new WeakMap<WidgetType, RemovedNumbers>()
   const children = new WeakMap<HTMLElement, EditorView>()
   let heldOriginal: Text | null = null
   let heldBasis = ''
-  return ViewPlugin.fromClass(class {
+  const deletions = ViewPlugin.fromClass(class {
     constructor(readonly view: EditorView) { this.adapt() }
     update(update: ViewUpdate): void { if (update.docChanged || update.viewportChanged || update.transactions.some(tr => tr.effects.length)) this.adapt() }
     adapt(): void {
@@ -30,16 +31,19 @@ export function virtualDeletions(mount: (host: HTMLElement, text: string, startL
         const text = original.sliceString(chunk.fromA, chunk.endA)
         const startLine = original.lineAt(chunk.fromA).number
         const basis = heldBasis
-        wrapped.add(widget)
+        const numbers = new RemovedNumbers(startLine, original.lineAt(chunk.endA).number - startLine + 1)
+        wrapped.set(widget, numbers)
         widget.eq = other => other === widget
         widget.toDOM = () => {
           const host = document.createElement('div')
           host.className = 'cm-gwRemoved'
-          children.set(host, mount(host, text, startLine, from, basis))
+          const child = mount(host, text, startLine, from, basis, numbers)
+          children.set(host, child)
+          numbers.bind(child)
           return host
         }
-        widget.destroy = host => { children.get(host)?.destroy(); children.delete(host) }
-        Object.defineProperty(widget, 'estimatedHeight', { value: Math.min(12, original.lineAt(chunk.endA).number - startLine + 1) * 20 })
+        widget.destroy = host => { numbers.bind(undefined); children.get(host)?.destroy(); children.delete(host) }
+        Object.defineProperty(widget, 'estimatedHeight', { value: Math.min(REMOVED_ROWS, numbers.count) * ROW_HEIGHT })
       }
       for (const item of source) {
         if (typeof item === 'function') continue
@@ -47,4 +51,5 @@ export function virtualDeletions(mount: (host: HTMLElement, text: string, startL
       }
     }
   })
+  return [deletions, inlineNumbers(wrapped)]
 }

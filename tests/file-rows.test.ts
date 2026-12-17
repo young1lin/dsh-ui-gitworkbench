@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { buildDirTree } from '../src/client/dir-tree.ts'
-import { ancestorsOf, isIgnoredPath, mergePaths, rootFiles, searchRows, splitIgnored, treeRows } from '../src/client/file-rows.ts'
+import { ancestorsOf, isIgnoredPath, mergePaths, rootFiles, searchRows, splitIgnored, treeRows, type FileRows } from '../src/client/file-rows.ts'
 
 const PATHS = [
   'package.json',
@@ -12,7 +12,8 @@ const PATHS = [
   'tests/themes.test.ts',
 ]
 
-const rows = (expanded: string[]) => treeRows(buildDirTree(PATHS), rootFiles(PATHS), new Set(expanded))
+const collect = (rows: FileRows) => rows.slice(0, rows.length)
+const rows = (expanded: string[]) => collect(treeRows(buildDirTree(PATHS), rootFiles(PATHS), new Set(expanded)))
 const shown = (expanded: string[]) => rows(expanded).map(row => `${row.depth}:${row.kind}:${row.path}`)
 
 describe('rootFiles', () => {
@@ -88,7 +89,7 @@ describe('treeRows', () => {
   })
 
   it('answers empty for an empty repository', () => {
-    expect(treeRows([], [], new Set())).toEqual([])
+    expect(collect(treeRows([], [], new Set()))).toEqual([])
   })
 })
 
@@ -111,36 +112,50 @@ describe('ancestorsOf', () => {
 })
 
 describe('searchRows', () => {
+  const search = (query: string) => collect(searchRows(PATHS, query).scan(PATHS.length)!)
+
   it('answers file rows only', () => {
     // The filter popover lists directories too because a directory is a
     // tickable pathspec there. Here a row is something to OPEN, and a
     // directory does not open.
-    const out = searchRows(PATHS, 'client', 50)
+    const out = search('client')
     expect(out.every(row => row.kind === 'file')).toBe(true)
     expect(out.map(row => row.path)).toContain('src/client/themes.ts')
   })
 
   it('matches anywhere in the path, case-insensitively', () => {
-    expect(searchRows(PATHS, 'THEMES', 50).map(row => row.path))
+    expect(search('THEMES').map(row => row.path))
       .toEqual(['src/client/themes.ts', 'tests/themes.test.ts'])
   })
 
   it('renders a hit with its whole path as the name', () => {
     // A flat list of bare filenames cannot be told apart — two themes.ts here.
-    expect(searchRows(PATHS, 'themes', 50)[0]?.name).toBe('src/client/themes.ts')
+    expect(search('themes')[0]?.name).toBe('src/client/themes.ts')
   })
 
   it('answers empty for blank search text', () => {
-    expect(searchRows(PATHS, '   ', 50)).toEqual([])
+    expect(search('   ')).toEqual([])
   })
 
-  it('stops at the cap rather than rendering a whole repository', () => {
-    const many = Array.from({ length: 200 }, (_, i) => `src/f${i}.ts`)
-    expect(searchRows(many, 'src', 25)).toHaveLength(25)
+  it('reads one batch at a time, including sparse matches after the 300th hit', () => {
+    const paths = Array.from({ length: 1200 }, (_, i) => `src/f${i}.${i % 2 ? 'ts' : 'md'}`)
+    let reads = 0
+    const scan = searchRows(new Proxy(paths, {
+      get(target, key, receiver) {
+        if (/^\d+$/.test(String(key))) reads++
+        return Reflect.get(target, key, receiver)
+      },
+    }), ' .Ts ')
+    expect(reads).toBe(0)
+    expect(scan.scan(700)).toBeUndefined()
+    expect(reads).toBe(700)
+    const matches = scan.scan(700)!
+    expect(matches.length).toBe(600)
+    expect(matches.slice(599, 600)).toEqual([{ kind: 'file', path: 'src/f1199.ts', name: 'src/f1199.ts', depth: 0, open: false }])
   })
 
   it('keeps every row at depth zero', () => {
-    expect(searchRows(PATHS, 'themes', 50).every(row => row.depth === 0)).toBe(true)
+    expect(search('themes').every(row => row.depth === 0)).toBe(true)
   })
 })
 
@@ -168,101 +183,74 @@ describe('mergePaths', () => {
   })
 })
 
-describe('treeRows file cap', () => {
+describe('treeRows windows', () => {
   const wide = Array.from({ length: 250 }, (_, i) => `gen/f${String(i).padStart(3, '0')}.ts`)
-  const capped = (cap: number) =>
-    treeRows(buildDirTree(wide), rootFiles(wide), new Set(['gen']), cap)
 
-  it('stops after the cap and says how many it held back', () => {
-    // 1500 files in one directory is 7500 DOM nodes with the icons on them.
-    // The history filter's picker has capped this since it shipped.
-    const rows = capped(100)
-    expect(rows.filter(row => row.kind === 'file')).toHaveLength(100)
-    const more = rows.find(row => row.kind === 'more')
-    expect(more?.hidden).toBe(150)
-  })
-
-  it('puts the marker at the files own depth, under the last of them', () => {
-    const rows = capped(100)
-    const more = rows.find(row => row.kind === 'more')
-    expect(more?.depth).toBe(1)
-    expect(rows[rows.length - 1]).toBe(more)
-  })
-
-  it('adds no marker when everything fits', () => {
-    expect(capped(250).some(row => row.kind === 'more')).toBe(false)
-    expect(capped(999).filter(row => row.kind === 'file')).toHaveLength(250)
-  })
-
-  it('caps each directory on its own, not the whole tree', () => {
+  it('crosses the boundary from a directory to the next expanded sibling', () => {
     const two = [...wide, ...wide.map(p => p.replace('gen/', 'other/'))]
-    const rows = treeRows(buildDirTree(two), rootFiles(two), new Set(['gen', 'other']), 10)
-    expect(rows.filter(row => row.kind === 'file')).toHaveLength(20)
-    expect(rows.filter(row => row.kind === 'more')).toHaveLength(2)
+    const list = treeRows(buildDirTree(two), [], new Set(['other', 'gen']))
+    expect(list.length).toBe(502)
+    expect(list.slice(250, 253).map(row => [row.path, row.depth, row.open])).toEqual([
+      ['gen/f249.ts', 1, false], ['other', 0, true], ['other/f000.ts', 1, false],
+    ])
   })
 
-  it('caps root-level files too', () => {
-    const roots = Array.from({ length: 30 }, (_, i) => `r${i}.md`)
-    const rows = treeRows([], rootFiles(roots), new Set(), 10)
-    expect(rows.filter(row => row.kind === 'file')).toHaveLength(10)
-    expect(rows.find(row => row.kind === 'more')?.hidden).toBe(20)
+  it('expands only the exact path when distinct names have the same collation', () => {
+    const names = ['caf\u00e9', 'cafe\u0301']
+    const tree = buildDirTree(names.map(name => `${name}/item`))
+    for (const name of names) {
+      const list = treeRows(tree, [], new Set([name]))
+      expect(collect(list).filter(row => row.kind === 'file').map(row => row.path)).toEqual([`${name}/item`])
+    }
   })
 
-  it('is uncapped when no cap is given, so existing callers are unchanged', () => {
-    expect(treeRows(buildDirTree(wide), rootFiles(wide), new Set(['gen']))
-      .filter(row => row.kind === 'file')).toHaveLength(250)
-  })
-})
-
-describe('treeRows caps subdirectories too', () => {
-  /** One directory holding `n` subdirectories, each with one file. */
-  const wide = (n: number): readonly string[] =>
-    Array.from({ length: n }, (_, i) => `wide/entry${String(i).padStart(5, '0')}/index.ts`)
-
-  it('renders at most `cap` of them, then says how many are left', () => {
-    // Found live: 6,000 subdirectories under one parent froze the tab for
-    // 628ms on the click that opened it, because only FILES were capped. Each
-    // row is a button and two icons, so one click could put an unbounded
-    // number of them in the DOM.
-    const rows = treeRows(buildDirTree(wide(6000)), [], new Set(['wide']), 100)
-    const dirs = rows.filter(row => row.kind === 'dir' && row.depth === 1)
-    expect(dirs.length).toBe(100)
-    const marker = rows.find(row => row.kind === 'more' && row.more === 'dirs')
-    expect(marker, 'no marker for the held-back subdirectories').toBeDefined()
-    expect(marker!.hidden).toBe(5900)
-    // The whole point: a bounded number of rows, whatever the directory holds.
-    expect(rows.length).toBeLessThan(210)
+  it('only reads the requested files from a wide root', () => {
+    let reads = 0
+    const roots = new Proxy(Array.from({ length: 6000 }, (_, i) => `r${i}.md`), {
+      get(target, key, receiver) {
+        if (/^\d+$/.test(String(key))) reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const list = treeRows([], roots, new Set())
+    expect(list.length).toBe(6000)
+    expect(reads).toBe(0)
+    expect(list.slice(5998, 6001).map(row => row.path)).toEqual(['r5998.md', 'r5999.md'])
+    expect(reads).toBe(2)
   })
 
-  it('marks the two kinds of overflow apart', () => {
-    // A directory can overflow on both counts at once, and the two markers sit
-    // at the same depth under the same prefix — the renderer keys on `more` to
-    // tell them apart, and without it React sees one duplicate key.
+  it('opens the last of 6,000 subdirectories without walking all its siblings', () => {
+    const paths = Array.from({ length: 6000 }, (_, i) => `wide/entry${String(i).padStart(5, '0')}/index.ts`)
+    const wide = buildDirTree(paths)[0]!
+    let reads = 0
+    const children = new Proxy(wide.children, {
+      get(target, key, receiver) {
+        if (/^\d+$/.test(String(key))) reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const list = treeRows([{ ...wide, children }], [], new Set(['wide', 'wide/entry05999']))
+    expect(list.length).toBe(6002)
+    expect(list.slice(5999, 6002).map(row => [row.path, row.depth, row.open])).toEqual([
+      ['wide/entry05998', 1, false], ['wide/entry05999', 1, true], ['wide/entry05999/index.ts', 2, false],
+    ])
+    expect(reads).toBeLessThan(32)
+  })
+
+  it('keeps directories, nested files and direct files in the same sequence across all windows', () => {
     const paths = [
-      ...Array.from({ length: 120 }, (_, i) => `both/sub${i}/x.ts`),
-      ...Array.from({ length: 130 }, (_, i) => `both/file${i}.ts`),
+      ...Array.from({ length: 120 }, (_, i) => `top/both/sub${i}/x.ts`),
+      ...Array.from({ length: 130 }, (_, i) => `top/both/file${i}.ts`),
     ]
-    const rows = treeRows(buildDirTree(paths), [], new Set(['both']), 100)
-    const markers = rows.filter(row => row.kind === 'more')
-    expect(markers.map(row => row.more)).toEqual(['dirs', 'files'])
-    expect(markers.map(row => row.hidden)).toEqual([20, 30])
-    const keys = new Set(rows.map(row => `${row.kind}:${row.path}:${row.more ?? ''}`))
-    expect(keys.size, 'two rows share a key').toBe(rows.length)
-  })
-
-  it('caps every level, not only the top', () => {
-    const paths = Array.from({ length: 150 }, (_, i) => `top/mid/leaf${i}/x.ts`)
-    const open = new Set(['top', 'top/mid'])
-    const rows = treeRows(buildDirTree(paths), [], open, 100)
-    expect(rows.filter(row => row.kind === 'dir' && row.depth === 2).length).toBe(100)
-    expect(rows.some(row => row.kind === 'more' && row.more === 'dirs' && row.hidden === 50)).toBe(true)
-  })
-
-  it('leaves a directory under the cap untouched', () => {
-    const paths = Array.from({ length: 9 }, (_, i) => `few/sub${i}/x.ts`)
-    const rows = treeRows(buildDirTree(paths), [], new Set(['few']), 100)
-    expect(rows.filter(row => row.kind === 'more').length).toBe(0)
-    expect(rows.filter(row => row.kind === 'dir').length).toBe(10)
+    const open = new Set(['top', 'top/both', 'top/both/sub4', 'top/both/sub20', 'missing', 'top/gone'])
+    const list = treeRows(buildDirTree(paths), ['root.md'], open)
+    const joined = []
+    for (let start = 0; start < list.length; start += 12) joined.push(...list.slice(start, start + 12))
+    expect(joined).toHaveLength(255)
+    expect(new Set(joined.map(row => row.path)).size).toBe(255)
+    expect(joined[123]?.depth).toBe(2)
+    expect(joined[124]?.path).toBe('top/both/file0.ts')
+    expect(joined.at(-1)?.path).toBe('root.md')
   })
 })
 

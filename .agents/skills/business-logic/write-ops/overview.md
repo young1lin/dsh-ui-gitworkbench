@@ -4,6 +4,15 @@
 > source_packages:
 > - src/git-ops.ts、src/client/stage-tree.ts、src/client/op-feedback.ts（+ src/index.ts 的 write ops 区）
 
+## 文件保存和暂存确认
+
+- `fileSides` 和 `writeChecked` 用同一份原始字节计算正文版本。对象格式来自当前仓库，支持 SHA-1 和 SHA-256。保存前仍需核对磁盘，核对与替换之间没有跨进程锁。
+- 暂存队列按路径保留最后一次尚未发出的操作。已发请求的失败不能撤销更新的勾选。父仓库执行 `git add` 后，如果只有子仓库内部文件改动，索引可能保持不变。用操作后返回的状态纠正勾选，恢复子模块导航。
+
+## 文件树撤回
+
+`use-discard-confirmation.ts` 管理文件、目录和区块共用的确认框。修改过的文件直接询问是否还原到已提交版本，确认时传 `expectedEffect: 'restore'`。宿主 `discardFile` 重新读取完整 Git 状态以识别改名，结果与确认的操作不一致时拒绝写入。其他文件和目录在确认框内等待预览，目录还需要文件清单和令牌。取消、切换工作树或离开 Changes 会中止检查，迟到的响应不能再打开确认框或触发恢复。
+
 ## Quick Index
 - Core entry: RPC `gitWorkbench/stage/unstage/commit/fetch/pull/push/switchBranch/syncStatus`（src/index.ts 尾段）
 - Core service: `GitWorkbenchService.writeOp()`（统一跑批 + 失败归类）

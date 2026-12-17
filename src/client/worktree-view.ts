@@ -30,7 +30,9 @@ export function affectsFile(root: string, paths: readonly string[] | null, file:
   const target = key(file)
   return paths.some(path => {
     const changed = key(path)
-    return target === changed || target.startsWith(`${changed}/`)
+    // A gitlink is a single row in the parent, but edits arrive as paths
+    // inside its checkout (including any nested submodules).
+    return target === changed || target.startsWith(`${changed}/`) || changed.startsWith(`${target}/`)
   })
 }
 

@@ -29,7 +29,7 @@ export function inlineMerge(options: { original: () => string; savedDiff?: () =>
   })
   return { collapse: synchronize, extension: [
     unifiedMergeView({ original: Text.of(options.original().split('\n')), mergeControls: false,
-      syntaxHighlightDeletions: false, gutter: true, collapseUnchanged: { margin: DIFF_CONTEXT_LINES, minSize: 8 },
+      syntaxHighlightDeletions: false, gutter: false, collapseUnchanged: { margin: DIFF_CONTEXT_LINES, minSize: 8 },
       diffConfig: { override: (a, b) => mergeDiff(a, b, options.savedDiff?.()) } }), basis,
     EditorState.phrases.of({ '$ unchanged lines': options.label(987654).replace('987654', '$') }),
   ] }

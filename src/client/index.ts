@@ -29,6 +29,7 @@ import { createElement } from 'react'
 import { WorkbenchCloseGuards } from './workbench-dock.ts'
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorktreeFrame } from '../workbench-change.ts'
+import type { ModuleEntry, SubmoduleRequest, SubmoduleResult } from '../submodule-contract.ts'
 import type { LocatedBlameLine } from '../blame.ts'
 import type { FolderDiscardAnswer } from '../discard-folder.ts'
 import { watchContribution, WorkbenchEvents, type WatchStream } from './workbench-events.ts'
@@ -193,6 +194,23 @@ export function apply(ctx: ClientContext): void {
             signal,
           ) as { ok: true; value: FileSides } | { ok: false; error: { message?: string } }
           return result.ok ? result.value : null
+        },
+        fetchModuleEntry: async (worktreePath: string, path: string, signal: AbortSignal): Promise<ModuleEntry | undefined> => {
+          const endpoint = 'gitWorkbench/moduleEntry'
+          const result = await readHostFeature<ModuleEntry>(endpoint, () =>
+            connection.rpc.call('/api', endpoint, { args: { worktreePath, path } }, signal), signal)
+          return result === 'host-outdated' ? undefined : result.ok ? result.value : { kind: 'unavailable' }
+        },
+        verifyModuleFile: async (worktreePath: string, path: string, expectedSha: string, signal: AbortSignal) => {
+          const result = await connection.rpc.call('/api', 'gitWorkbench/moduleFileMatches',
+            { args: { worktreePath, path, expectedSha } }, signal) as { ok: boolean; value?: boolean }
+          return result.ok && result.value === true
+        },
+        fetchSubmoduleChanges: async (worktreePath: string | undefined, request: SubmoduleRequest, signal: AbortSignal): Promise<SubmoduleResult> => {
+          const result = await connection.rpc.call('/api', 'gitWorkbench/submoduleChanges',
+            { args: { worktreePath: worktreePath ?? '', request } }, signal,
+          ) as { ok: true; value: SubmoduleResult } | { ok: false }
+          return result.ok ? result.value : { kind: 'unavailable' }
         },
         // One file's blame for the side pane's gutter. Read-only, so a
         // failure is simply no gutter: null makes the toggle report that
@@ -387,13 +405,8 @@ export function apply(ctx: ClientContext): void {
           ) as { ok: true; value: SyncStatus } | { ok: false; error: { message?: string } }
           return result.ok ? result.value : null
         },
-        // Read-only, and the only reason it is a separate call rather than a
-        // field on the file row: the confirmation must state what discarding
-        // this file would do NOW, based on a fresh read. A row that says
-        // "modified" while git has since had the file staged, edited or removed
-        // is the difference between "goes back to its committed content" and
-        // "leaves the disk and cannot come back" — which is the entire question
-        // the dialog exists to ask.
+        // Deletion, rename and recovery need a fresh plan before confirmation.
+        // A simple restore is checked by discardFile when the user confirms.
         fetchDiscardPlan: async (worktreePath: string | undefined, path: string, signal: AbortSignal): Promise<DiscardAnswer> => {
           // A throw here used to be nobody's: the click had already put the
           // drawer into "asking the host", and an unhandled rejection left it

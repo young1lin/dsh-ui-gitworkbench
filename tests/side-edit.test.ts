@@ -230,6 +230,18 @@ describe('leaveAnswered — the dialog answered, Leave or Stay', () => {
 })
 
 describe('armRefusal — why the editor is withheld', () => {
+  it('keeps submodule summaries read-only but lets ordinary files with the same text arm', () => {
+    const oid = 'a'.repeat(40)
+    const file = { targetText: `Subproject commit ${oid}-dirty\n`, targetSha: oid }
+    const link = { ...file, submodule: true } as const
+    expect(armRefusal(link)).toBe('submodule')
+    expect(openSides(link)).toMatchObject({ armed: false, buffer: file.targetText })
+    expect(armEdit(DISARMED, link)).toBe(DISARMED)
+    expect(openSides(file).armed).toBe(true)
+    expect(applySides(openSides(file), link).armed).toBe(false)
+    expect(editableSides({ ...link, targetText: '', targetSha: '' })).toBe(false)
+  })
+
   it('lets a plain UTF-8, LF payload arm', () => {
     expect(armRefusal({ targetText: 'a\nb\n', targetSha: 'x' })).toBeNull()
     expect(editableSides({ targetText: 'a\nb\n', targetSha: 'x' })).toBe(true)

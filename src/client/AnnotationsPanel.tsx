@@ -84,7 +84,7 @@ function PendingAnnotations({ t, actions }: { t: Translate; actions: NonNullable
           if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); textarea.current?.blur() }
         }} />
       <div className={css.annotationComposerFooter}><span>{t('annotationDraftHint')}</span>
-        <button type="button" disabled={!actions.active} onClick={() => { store.cancel(sessionId); actions.report(null) }}>{t('cancel')}</button>
+        <button type="button" disabled={!actions.active} onClick={() => { store.cancel(sessionId); actions.report(null) }}>{t('discardCancel')}</button>
         <button type="button" disabled={!actions.active || !editing.note.trim()} onClick={save}>{t('annotationSave')}</button>
       </div>
     </div> : null}

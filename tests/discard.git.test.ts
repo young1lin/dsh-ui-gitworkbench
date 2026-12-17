@@ -2,8 +2,7 @@
  * The single-file roll-back against real git, for the names the pathspec rules
  * exist about.
  *
- * `discardFile` lives in `index.ts`, which vitest cannot load, so this drives
- * the parts it is made of exactly as it drives them: the whole-tree porcelain
+ * The pathspec tests exercise the individual steps: the whole-tree porcelain
  * report goes through `planFromStatus(..., true)`, each git step runs as
  * `git --literal-pathspecs <argv>`, each delete step through
  * `removePathInside`. What it pins is the empirical claim the literal mode
@@ -22,6 +21,7 @@ import { planFromStatus } from '../src/discard-ops.ts'
 import { removePathInside } from '../src/fs-remove.ts'
 import { stageArgv, unstageArgv } from '../src/git-ops.ts'
 import { ISOLATED_GIT_ENV } from './git-env.ts'
+import { createTestHost } from './helpers/git-workbench-host.ts'
 
 let repo: string
 
@@ -67,6 +67,26 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(repo, { recursive: true, force: true })
+})
+
+it('rechecks the requested restore and refuses to delete a file that is now untracked', async () => {
+  const { host, signal, dispose } = createTestHost(repo, ISOLATED_GIT_ENV)
+  try {
+    await put('file.txt', 'committed\n')
+    git('add', '--', 'file.txt')
+    git('commit', '-qm', 'initial')
+    await put('file.txt', 'local edit\n')
+    expect((await host.discardFile(repo, 'file.txt', 'restore', signal)).ok).toBe(true)
+    expect(await get('file.txt')).toBe('committed\n')
+
+    git('rm', '--cached', '--', 'file.txt')
+    git('commit', '-qm', 'stop tracking file')
+    await put('file.txt', 'untracked work\n')
+    expect((await host.discardFile(repo, 'file.txt', 'restore', signal)).ok).toBe(false)
+    expect(await get('file.txt')).toBe('untracked work\n')
+  } finally {
+    dispose()
+  }
 })
 
 describe('single-file roll-back of dash-leading names', () => {

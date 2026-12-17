@@ -84,6 +84,8 @@ export interface WorktreeBinding {
  * branch, so this one list is both the worktree picker and the branch picker.
  */
 export interface WorktreeStatus {
+  /** Only the current checkout is known until the full worktree query arrives. */
+  readonly partial?: true
   readonly binding: WorktreeBinding | null
   readonly bindingInherited?: boolean
   readonly bindingMissing?: boolean
@@ -233,8 +235,10 @@ export interface FileSides {
   readonly diffSha: string
   /** Whole right-hand text, the editor's initial buffer. */
   readonly targetText: string
-  /** Blob sha of the right-hand side; '' when it does not exist. */
+  /** Blob or submodule commit sha of the right-hand side; '' when missing. */
   readonly targetSha: string
+  /** Git supplies a read-only commit summary in place of file contents. */
+  readonly submodule?: true
   readonly binary: boolean
   /** True when the file is past the size guard; the client shows the old view. */
   readonly tooLarge: boolean

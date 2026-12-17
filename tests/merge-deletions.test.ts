@@ -16,6 +16,25 @@ beforeEach(() => {
 })
 afterEach(async () => { view?.destroy(); view = null; await window.happyDOM.close(); vi.unstubAllGlobals() })
 
+it('labels a deleted annotation separately from the new CRLF lines and realigns the context', () => {
+  const original = 'first\n@ApiOperation("old")\nlast'
+  const merge = inlineMerge({ original: () => original, label: String })
+  const removed = virtualDeletions((host, text) => new EditorView({
+    parent: host, state: EditorState.create({ doc: text }),
+  }))
+  view = new EditorView({ parent: window.document.body as unknown as HTMLElement,
+    state: EditorState.create({ doc: Text.of(['first\r', '/** note */\r', '@Deprecated\r', '@ApiOperation("new")\r', 'last']),
+      extensions: [merge.extension, removed] }) })
+  const numbers = () => Array.from(view!.dom.querySelectorAll('.cm-gwNumbers .cm-gwRow')).filter(el =>
+    !el.closest<HTMLElement>('.cm-gutterElement')?.style.visibility).map(el =>
+    Array.from(el.children, column => column.textContent))
+  expect(numbers()).toEqual([
+    ['1', '1', ''], ['2', '', '−'], ['', '2', '+'], ['', '3', '+'], ['', '4', '+'], ['3', '5', ''],
+  ])
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original } })
+  expect(numbers()).toEqual([['1', '1', ''], ['2', '2', ''], ['3', '3', '']])
+})
+
 it('renders a large deletion through a bounded editor and destroys it when the merge view is removed', () => {
   const original = Array.from({ length: 10_000 }, (_, i) => `deleted line ${i}`).join('\n')
   const merge = inlineMerge({ original: () => original, label: count => `${count} unchanged lines` })
@@ -39,6 +58,8 @@ it('renders a large deletion through a bounded editor and destroys it when the m
   const deletion = view.dom.querySelector('.cm-gwRemoved')!
   expect(deletion.textContent).toContain('deleted line 0')
   expect(deletion.querySelectorAll('.cm-line').length).toBeLessThan(200)
+  expect(view.dom.querySelectorAll('.cm-gwOldNumbers .cm-gwRow').length).toBeGreaterThan(0)
+  expect(view.dom.querySelectorAll('.cm-gwOldNumbers .cm-gwRow').length).toBeLessThan(200)
   view.dispatch({ effects: mode.reconfigure([]) })
   expect(destroy).toHaveBeenCalledOnce()
   expect(view.dom.querySelector('.cm-gwRemoved')).toBeNull()

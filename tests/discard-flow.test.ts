@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
-import { nextAfterPlan, UNKNOWN_DISCARD_ERROR } from '../src/client/discard-flow.ts'
+import { immediateRestore, nextAfterPlan, UNKNOWN_DISCARD_ERROR } from '../src/client/discard-flow.ts'
+
+describe('immediateRestore', () => {
+  it('only offers a restore for a modification', () => {
+    expect(immediateRestore('modified')).toEqual({ effect: 'restore', irreversible: true })
+  })
+
+  it.each(['untracked', 'added', 'deleted', 'renamed'] as const)('checks %s with Git before offering any action', status => {
+    expect(immediateRestore(status)).toBeNull()
+  })
+})
 
 describe('nextAfterPlan', () => {
   it('confirms an irreversible plan', () => {

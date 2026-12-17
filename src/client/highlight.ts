@@ -421,9 +421,8 @@ export function highlightFile(
  * and the reason files past 2,000 lines were left uncoloured altogether rather
  * than made to wait for it.
  *
- * @param key - identity of the document. Must change when the text does; a
- *   path is usually right, because the chunk stamps catch edits within it.
- * @param lines - the file's lines, complete and in order.
+ * @param key - stable document identity, such as a repository and path.
+ * @param lines - immutable snapshot of the file's lines, complete and in order.
  * @param lang - from {@link shikiLangOf}.
  * @param theme - from {@link shikiThemeOf}.
  * @param from - first line wanted.

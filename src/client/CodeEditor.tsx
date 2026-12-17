@@ -36,7 +36,9 @@ import { bufferDiff } from './cm-diff.ts'
 import { inlineMerge } from './inline-merge.ts'
 import type { SavedPatchDiff } from './inline-diff.ts'
 import { virtualDeletions } from './merge-deletions.ts'
+import { REMOVED_ROWS, ROW_HEIGHT, selectEditorLine } from './inline-gutter.ts'
 import { SEARCH_PANEL_THEME } from './cm-search-theme.ts'
+import { FIND_SHORTCUTS, findOptionShortcut } from './find-shortcuts.ts'
 import { lineTokenRanges } from './cm-tokens.ts'
 import { visibleLineRanges } from './cm-visible-lines.ts'
 import { persistentSelection } from './cm-selection.ts'
@@ -229,6 +231,11 @@ class SearchCount implements PluginValue {
   private mount(view: EditorView): void {
     const panel = (view.state.facet(panelHostFacet) ?? view.dom).querySelector('.cm-panel.cm-search')
     if (panel === null || this.label.parentElement === panel) return
+    for (const { field, shortcut } of FIND_SHORTCUTS) {
+      const box = panel.querySelector('input[name="' + field + '"]')
+      box?.setAttribute('aria-keyshortcuts', shortcut)
+      box?.parentElement?.setAttribute('title', shortcut)
+    }
     // Beside the field it is about, rather than at the end of a row whose
     // width the checkboxes decide.
     const field = panel.querySelector('input[name="search"]')
@@ -267,6 +274,19 @@ function specOf(query: SearchQuery): string {
 }
 
 const searchCount = ViewPlugin.fromClass(SearchCount)
+
+function toggleFindOption(view: EditorView, event: KeyboardEvent): boolean {
+  const option = findOptionShortcut(event)
+  if (!option || !searchPanelOpen(view.state)) return false
+  // Let CodeMirror read the live fields. A paste can precede the keyup
+  // or change that copies a new search and replacement into editor state.
+  const panel = view.state.facet(panelHostFacet) ?? view.dom
+  const field = FIND_SHORTCUTS.find(binding => binding.option === option)!.field
+  const box = panel.querySelector<HTMLInputElement>('.cm-search input[name="' + field + '"]')
+  if (!box) return false
+  if (!event.repeat) box.click()
+  return true
+}
 
 /** Syntax colour for the viewport, from whatever painter the pane configured. */
 class PaintLayer extends IdleLayer {
@@ -544,6 +564,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
   const removedSources = useRef(new WeakMap<EditorView, CodeSource>())
   const selectionOwner = useRef<'old' | 'new'>('new')
   const merger = useRef<ReturnType<typeof inlineMerge> | null>(null)
+  const plainNumbers = useRef<Extension>([])
   const foldLabel = unchangedLabel?.(0)
   // Read inside CodeMirror's own callbacks, which close over the render that
   // created the view — several states old by the time a key is pressed.
@@ -564,7 +585,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
       savedDiff: () => latest.current.savedDiff,
       label: count => latest.current.unchangedLabel?.(count) ?? String(count),
     })
-    const deletions = virtualDeletions((element, text, startLine, at, basis) => {
+    const deletions = virtualDeletions((element, text, startLine, at, basis, numbers) => {
         const source = { ...latest.current.reference?.source, blob: undefined, unsaved: false }
         if (heldBasis !== basis) { heldBasis = basis; heldLines = basis.split('\n') }
         const lines = heldLines
@@ -598,15 +619,18 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
         element.title = latest.current.oldLinesLabel?.(startLine, offset + oldDoc.lines) ?? `${startLine}–${offset + oldDoc.lines}`
         const child = new EditorView({ parent: element, state: EditorState.create({ doc: oldDoc, extensions: [
           EditorState.readOnly.of(true), EditorView.editable.of(false), paneTheme, drawSelection(), persistentSelection,
-          EditorView.theme({ '&': { height: '100%' }, '.cm-scroller': { overflow: 'auto' }, '.cm-line': { background: 'var(--gs-del-line)' } }),
           quietCarriageReturns, deletedPaint,
           wrapCompartment.of(latest.current.wrap === true ? EditorView.lineWrapping : []),
           EditorView.contentAttributes.of({ 'aria-label': `${ariaLabel}: ${element.title}` }),
-          EditorView.domEventObservers({ mousedown: selectBlock }),
+          EditorView.domEventObservers({
+            mousedown: selectBlock,
+            scroll: (event, editor) => { if (event.target === editor.scrollDOM) numbers.measure() },
+          }),
           EditorView.updateListener.of(update => {
             if (update.geometryChanged) {
-              const height = `${Math.min(240, update.view.contentHeight)}px`
+              const height = `${Math.max(ROW_HEIGHT, Math.min(REMOVED_ROWS * ROW_HEIGHT, update.view.contentHeight))}px`
               if (element.style.height !== height) { element.style.height = height; view.current?.requestMeasure() }
+              numbers.measure()
             }
             if (!update.selectionSet) return
             selectBlock()
@@ -617,23 +641,18 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
             setHasSelection(!update.state.selection.main.empty)
           }),
         ] }) })
-        element.style.height = `${Math.min(12, child.state.doc.lines) * 20}px`
+        element.style.height = `${Math.min(REMOVED_ROWS, child.state.doc.lines) * ROW_HEIGHT}px`
         removedViews.current.set(child, offset)
         removedSources.current.set(child, { ...source, side: 'old' })
         return child
       })
     merger.current.extension = [merger.current.extension, deletions]
+    plainNumbers.current = lineNumbers({ formatNumber: number => {
+      const row = latest.current.reference?.source.diffLines?.[number - 1]
+      return String(row ? row.new || row.old : number + lineOffset)
+    }, domEventHandlers: { mousedown: selectEditorLine } })
     const extensions: Extension[] = [
-      lineNumbers({ formatNumber: number => {
-        const row = latest.current.reference?.source.diffLines?.[number - 1]
-        return String(row ? row.new || row.old : number + lineOffset)
-      }, domEventHandlers: { mousedown: (editor, line, event) => {
-        if (!(event instanceof MouseEvent) || event.button !== 0) return false
-        const text = editor.state.doc.lineAt(line.from)
-        editor.dispatch({ selection: { anchor: text.from, head: text.to } })
-        editor.focus()
-        return true
-      } } }),
+      inlineCompartment.of([inlineFacet.of(inlineDiff), inlineDiff ? merger.current.extension : plainNumbers.current]),
       history(),
       drawSelection(), persistentSelection,
       search({ top: true }),
@@ -648,12 +667,12 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
       blameField,
       blameCompartment.of([]),
       editableCompartment.of(EditorState.readOnly.of(!editable)),
-      inlineCompartment.of([inlineFacet.of(inlineDiff), inlineDiff ? merger.current.extension : []]),
       originalText.init(() => original),
       tinter,
       paneTheme,
       keymap.of([
         { key: 'Mod-s', preventDefault: true, run: () => { latest.current.onSave(); return true } },
+        { scope: 'editor search-panel', any: toggleFindOption },
         ...searchKeymap,
         ...historyKeymap,
         indentWithTab,
@@ -700,7 +719,7 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
   useEffect(() => {
     const current = view.current
     if (!current || !merger.current) return
-    current.dispatch({ effects: inlineCompartment.reconfigure([inlineFacet.of(inlineDiff), inlineDiff ? merger.current.extension : []]) })
+    current.dispatch({ effects: inlineCompartment.reconfigure([inlineFacet.of(inlineDiff), inlineDiff ? merger.current.extension : plainNumbers.current]) })
     if (inlineDiff) merger.current.collapse(current)
   }, [inlineDiff, foldLabel])
   useEffect(() => { view.current?.dispatch({ effects: editableCompartment.reconfigure(EditorState.readOnly.of(!editable)) }) }, [editable])
@@ -801,6 +820,6 @@ export function CodeEditor({ value, original, onChange, paint, paintDeleted, ind
     {reference && hasSelection && !onSelectionChange ? <div className={css.codeQuoteBar}>
       <AddExcerptButton file={reference.file} kind="selection" capture={capture} />
     </div> : null}
-    <div ref={host} className={css.cmHost} data-inline={inlineDiff ? '' : undefined} data-editable={editable ? '' : undefined} />
+    <div ref={host} className={css.cmHost} data-inline={inlineDiff ? '' : undefined} data-wrap={wrap ? '' : undefined} data-editable={editable ? '' : undefined} />
   </div>
 }

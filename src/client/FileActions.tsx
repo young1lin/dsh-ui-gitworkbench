@@ -10,7 +10,13 @@ import { ReferenceRevealScope } from './use-reference-reveal.tsx'
 import css from './GitWorkbenchPanel.module.css'
 import { AnnotationStore, captureAnnotation } from './annotations.ts'
 
-export interface ActionFile { readonly path: string; readonly status?: string; readonly previousPath?: string }
+export interface ActionFile {
+  readonly path: string
+  readonly status?: string
+  readonly previousPath?: string
+  /** The displayed patch has no matching whole-file reference. */
+  readonly referenceUnavailable?: true
+}
 type MenuEvent = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>
 interface Actions {
   t: Translate
@@ -24,6 +30,17 @@ interface Actions {
   copyFile(file: ActionFile, kind: 'name' | 'relative' | 'absolute'): void
 }
 const Context = createContext<Actions | null>(null)
+type FileActionProps = Parameters<typeof FileActionsProvider>[0]
+const Host = createContext<Pick<FileActionProps, 't' | 'sessionId' | 'bridge' | 'draftActions' | 'beforeAdd' | 'onAdded' | 'onReveal' | 'active'> | null>(null)
+
+/** Share session and draft guards, but never inherit a parent repository's paths or revisions. */
+export function FileActionScope({ repoRoot, view, excerptFile, children }: Pick<FileActionProps, 'repoRoot' | 'view' | 'excerptFile' | 'children'>): ReactNode {
+  const host = useContext(Host)
+  if (!host || !repoRoot) return <Context.Provider value={null}>{children}</Context.Provider>
+  return <FileActionsProvider {...host} repoRoot={repoRoot} worktreePath={repoRoot} view={view} excerptFile={excerptFile}>
+    {children}
+  </FileActionsProvider>
+}
 
 /** One menu and one pending request per drawer, never one listener per file. */
 export function FileActionsProvider({ children, t, sessionId, worktreePath, repoRoot, view, bridge, draftActions, beforeAdd, onAdded, onReveal, excerptFile, annotations, active = true }: {
@@ -111,7 +128,7 @@ export function FileActionsProvider({ children, t, sessionId, worktreePath, repo
     const file = excerptFile?.path === requestedFile.path ? excerptFile : requestedFile
     dismiss(false)
     if (pending.current !== null || !alive.current || !current.current.active) return
-    if (!view || !repoRoot) { setNotice('fileReferenceUnavailable'); return }
+    if (!view || !repoRoot || file.referenceUnavailable) { setNotice('fileReferenceUnavailable'); return }
     const ctrl = new AbortController()
     pending.current = ctrl
     setNotice('fileReferenceLoading')
@@ -234,13 +251,13 @@ export function FileActionsProvider({ children, t, sessionId, worktreePath, repo
   return (
     <ReferenceRevealScope repository={repoRoot} view={view} active={active} onReveal={onReveal}>
     <WorkbenchVisibility.Provider value={active}><Context.Provider value={value}>
-      {children}
+      <Host.Provider value={{ t, sessionId, bridge, draftActions, beforeAdd, onAdded, onReveal, active }}>{children}</Host.Provider>
       {menu === null ? null : (
         <div ref={menuRef} className={css.fileMenu} role="menu" aria-label={t('fileActions')}
           style={{ left: menu.x, top: menu.y }} onKeyDown={keyboard} onClick={event => event.stopPropagation()}
           onContextMenu={event => event.preventDefault()}>
           <div className={css.fileMenuPath} title={menu.file.path}>{menu.file.path}</div>
-          <button type="button" role="menuitem" disabled={!canAdd || !active} onClick={() => {
+          <button type="button" role="menuitem" disabled={!canAdd || !active || (!menu.excerpt && menu.file.referenceUnavailable)} onClick={() => {
             if (menu.excerpt) { const insert = menu.excerpt.insert; dismiss(false); insert() }
             else add(menu.file)
           }}><ActionGlyph icon="conversation" /><span>{t(menu.excerpt ? 'codeAddSelection' : 'fileAddToChat')}</span></button>
@@ -291,7 +308,7 @@ export function AddFileButton({ file }: { file: ActionFile }): ReactNode {
   const visible = useWorkbenchVisible()
   if (!actions) return null
   return <IconActionButton icon="conversation" preserveSelection label={actions.t('fileAddToChat')} hint={actions.t('fileAddHint')}
-    disabled={!actions.canAdd || !visible} onClick={() => actions.add(file)} />
+    disabled={!actions.canAdd || !visible || file.referenceUnavailable} onClick={() => actions.add(file)} />
 }
 
 /** File actions share the same source and draft guards in every menu. */

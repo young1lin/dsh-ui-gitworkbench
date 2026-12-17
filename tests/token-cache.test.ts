@@ -93,6 +93,19 @@ describe('ChunkedTokens', () => {
     expect(textOf(second, 0)).toBe('B0')
   })
 
+  it('never inherits a previous version’s grammar state after a middle-line edit', () => {
+    const cache = new ChunkedTokens()
+    const { tokenize, calls } = recorder()
+    const lines = doc(CHUNK_LINES * 3)
+    cache.runs('source', lines, 0, 5, tokenize)
+    const updated = lines.slice()
+    updated[60] = '/*'
+    cache.runs('source', updated, CHUNK_LINES, CHUNK_LINES + 1, tokenize)
+    expect(calls.at(-1)?.state).toBeUndefined()
+    expect(calls.at(-1)?.first).toBe('L0')
+    expect(textOf(cache.runs('source', updated, 60, 61, tokenize), 60)).toBe('/*')
+  })
+
   it('forgets one document without touching another', () => {
     const cache = new ChunkedTokens()
     const { tokenize, calls } = recorder()

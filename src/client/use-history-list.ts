@@ -22,6 +22,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LogFilter } from '../log-filter.ts'
 import { emptyQueryFilter, parseLogQuery, serializeLogQuery } from './log-filter-query.ts'
 import type { GitCommit } from './git-workbench-types.ts'
+import type { ModuleVisits } from './module-visits.ts'
 
 /** How many further commits one page request loads. */
 export const HISTORY_PAGE = 30
@@ -35,7 +36,8 @@ export interface CommitsPage {
 
 export type FetchCommits = (worktreePath: string | undefined, ref: string, skip: number, limit: number, filter: LogFilter, signal: AbortSignal) => Promise<CommitsPage | null>
 
-export function useHistoryList({ open, statsPath, refName, gen, fetchCommits, dropSelection }: {
+export function useHistoryList({ open, statsPath, refName, gen, fetchCommits, dropSelection, visit }: {
+  visit?: ReturnType<ModuleVisits['get']>
   /** Gated on the drawer: this hook is mounted in every session header, and
    *  a log nobody is looking at is a git spawn nobody asked for. */
   readonly open: boolean
@@ -68,6 +70,15 @@ export function useHistoryList({ open, statsPath, refName, gen, fetchCommits, dr
   /** Debounced by KEY, not by text: "liam " and "liam" are the same query and
    *  must not refetch. 300ms is a keystroke's pause, not a page's wait. */
   const [liveFilterKey, setLiveFilterKey] = useState('')
+  // Navigating away retires pending pages even during read-only previews.
+  const epochRef = useRef(0)
+  const restoreQuery = (query: string) => {
+    epochRef.current += 1
+    setHistoryHasMore(false)
+    setHistoryQuery(query)
+    setLiveFilterKey(serializeLogQuery(parseLogQuery(query)))
+    setHistoryCommits([])
+  }
   useEffect(() => {
     const id = window.setTimeout(() => setLiveFilterKey(historyFilterKey), 300)
     return () => window.clearTimeout(id)
@@ -77,19 +88,19 @@ export function useHistoryList({ open, statsPath, refName, gen, fetchCommits, dr
     [liveFilterKey],
   )
   const [loadingMore, setLoadingMore] = useState(false)
+  const preview = visit?.history
+  const previous = preview?.ref === refName && preview.filter === liveFilterKey ? preview.page.commits : undefined
   /** In-flight marker for paging, read synchronously - see below. */
-  const loadingRef = useRef(false)
-  /** Which list the loaded pages belong to. Bumped by every first-page
-   *  reload; a page resolved against a moved epoch is not appended. */
-  const epochRef = useRef(0)
+  const pageRequest = useRef<AbortController | null>(null)
 
   // First page, reloaded whenever the worktree or the ref changes.
   useEffect(() => {
+    setLoadingMore(false)
     if (!open) return
     const ctrl = new AbortController()
     let alive = true
     epochRef.current += 1
-    setHistoryCommits([])
+    setHistoryCommits(previous ?? [])
     setHistoryHasMore(false)
     dropSelection()
     setHistoryLoading(true)
@@ -98,13 +109,19 @@ export function useHistoryList({ open, statsPath, refName, gen, fetchCommits, dr
       .then(page => {
         if (!alive) return
         setHistoryLoading(false)
-        if (page === null) return
+        if (visit) visit.history = page && !page.error ? { ref: refName, filter: liveFilterKey, page } : undefined
+        if (page === null) { setHistoryCommits([]); return }
         setHistoryCommits(page.commits)
         setHistoryHasMore(page.hasMore)
         setHistoryError(page.error ?? null)
       })
       .catch(() => { if (alive) setHistoryLoading(false) })
-    return () => { alive = false; ctrl.abort() }
+    return () => {
+      alive = false
+      ctrl.abort()
+      pageRequest.current?.abort()
+      pageRequest.current = null
+    }
   }, [open, statsPath, refName, fetchCommits, gen, liveFilter, dropSelection])
 
   /** Append the next page of the log.
@@ -113,27 +130,31 @@ export function useHistoryList({ open, statsPath, refName, gen, fetchCommits, dr
    *  fire again before React has re-rendered with the state set, and two calls
    *  at the same offset would append the same page twice. */
   const loadMoreCommits = (): void => {
-    if (loadingRef.current || !historyHasMore) return
-    loadingRef.current = true
+    if (!open || pageRequest.current || !historyHasMore) return
     setLoadingMore(true)
     const epoch = epochRef.current
     const ctrl = new AbortController()
+    pageRequest.current = ctrl
     fetchCommits(statsPath, refName, historyCommits.length, HISTORY_PAGE, liveFilter, ctrl.signal)
       .then(page => {
         // An epoch that moved means the list this page was fetched for is
         // gone: a filter/ref/worktree change already reset it and loaded its
         // own first page. Appending here would splice the old query's rows
         // into the new list, with a hasMore nobody computed for it.
-        if (page === null || epoch !== epochRef.current) return
+        if (ctrl.signal.aborted || page === null || epoch !== epochRef.current) return
         setHistoryCommits(prev => [...prev, ...page.commits])
         setHistoryHasMore(page.hasMore)
       })
       .catch(() => {})
-      .finally(() => { loadingRef.current = false; setLoadingMore(false) })
+      .finally(() => {
+        if (pageRequest.current !== ctrl) return
+        pageRequest.current = null
+        setLoadingMore(false)
+      })
   }
 
   return {
-    historyCommits, historyHasMore, historyLoading, historyError,
-    historyQuery, setHistoryQuery, liveFilter, loadingMore, loadMoreCommits,
+    historyCommits: open ? historyCommits : previous ?? historyCommits, historyHasMore, historyLoading, historyError,
+    historyQuery, setHistoryQuery, restoreQuery, liveFilter, loadingMore, loadMoreCommits,
   }
 }

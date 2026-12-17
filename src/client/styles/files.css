@@ -25,7 +25,16 @@
 }
 .fbSearch:focus { outline: none; border-color: var(--gs-accent); }
 .fbNote { flex: none; font-size: var(--gs-t-meta); color: var(--gs-fg-dim); padding: 2px 4px; }
-.fbList { list-style: none; margin: 0; padding: 0; }
+.fbList {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.fbList .fileBrowserRow { height: var(--gs-h-compact); box-sizing: border-box; }
 .fbRow {
   display: flex;
   align-items: center;
@@ -109,10 +118,3 @@
   color: var(--gs-fg);
 }
 .fbCommitHint { color: var(--gs-fg-faint); }
-.fbMore {
-  display: block;
-  padding: 2px 6px 4px 4px;
-  font-size: var(--gs-t-meta);
-  color: var(--gs-fg-faint);
-  font-style: italic;
-}

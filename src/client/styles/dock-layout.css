@@ -2,6 +2,17 @@
 .docked .header { flex-wrap: nowrap; gap: 6px; padding: 6px 8px; }
 .dockSource { display: flex; min-width: 0; flex: 1 1 0; }
 .dockSource > .refPicker { min-width: 0; max-width: 100%; }
+.moduleBar {
+  display: flex; align-items: center; flex: none; flex-wrap: wrap; gap: 4px 8px; padding: 4px 10px;
+  font-size: var(--gs-t-dense); border-bottom: 1px solid var(--gs-border-soft);
+}
+.moduleBar code { flex: 1 1 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moduleBar select {
+  max-width: 100%; min-width: 0; height: var(--gs-h-compact); padding: 0 6px;
+  background: var(--gs-panel); color: var(--gs-fg); border: 1px solid var(--gs-border); border-radius: var(--gs-r-control);
+  font: inherit; cursor: pointer;
+}
+.moduleBar [role='alert'] { color: var(--gs-del); }
 .workbenchTools { display: flex; align-items: center; gap: 3px; flex: none; }
 .workbenchMore { position: relative; flex: none; }
 .dockSettings { position: absolute; top: 100%; right: 0; z-index: 32; }

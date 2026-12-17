@@ -107,6 +107,8 @@ describe('path-carrying RPCs run at the repository root', () => {
       'fileDiff',
       'fileImage',
       'fileSides',
+      'moduleEntry',
+      'moduleFileMatches',
       'nativeFileLocation',
       'revImage',
       'stage',
@@ -173,7 +175,7 @@ describe('filesystem reads pass the path lock', () => {
     // which takes the same lock inside write-checked.ts. Every other name here
     // reads the filesystem in its own body.
     expect(methods.filter(m => m.body.includes('resolveInside')).map(m => m.name).sort())
-      .toEqual(['blame', 'fileImage', 'fileSides', 'ignoredDir'])
+      .toEqual(['blame', 'fileImage', 'fileSides', 'ignoredDir', 'moduleFileMatches'])
   })
 
   it('no filesystem path is built by joining a caller path onto the root', () => {

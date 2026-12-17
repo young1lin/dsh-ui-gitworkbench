@@ -9,14 +9,19 @@
    clothes. */
 .findBar {
   flex: none;
-  display: flex; align-items: center; gap: 6px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   padding: 6px 12px 6px 10px;
   background: var(--gs-surface-2);
   border-bottom: 1px solid var(--gs-border);
   box-shadow: 0 4px 14px var(--gs-shadow);
   position: relative; z-index: 1;
 }
-.findBar .blockBtn { padding-inline: 6px; line-height: 0; min-height: 20px; }
+.findBar .blockBtn { display: inline-flex; align-items: center; padding-inline: 6px; min-height: 20px; }
+.findBar .blockBtn[aria-pressed="true"] {
+  color: var(--gs-accent);
+  border-color: var(--gs-accent);
+  background: color-mix(in srgb, var(--gs-accent) 14%, var(--gs-bg));
+}
 .findField {
   flex: 1 1 120px; min-width: 0; max-width: 320px;
   box-sizing: border-box;

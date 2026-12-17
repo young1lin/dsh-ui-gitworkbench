@@ -1,0 +1,22 @@
+.submoduleHeader {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 6px 12px;
+  font-size: var(--gs-t-meta); background: var(--gs-surface-2); color: var(--gs-fg-dim);
+}
+.submoduleHeader code { flex: 1 1 80px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--gs-fg); }
+.submoduleBody { container-type: inline-size; display: flex; flex: 1; min-height: 0; }
+.moduleComparison { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.submoduleLayout, .submodulePatch { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.submoduleTree:not([hidden]) {
+  display: flex; flex: 0 0 clamp(124px, 35%, 260px); min-height: 0;
+  border-bottom: 1px solid var(--gs-border-soft);
+}
+.submoduleList { overflow-anchor: none; }
+.submoduleList button { height: var(--gs-h-compact); padding-block: 0; }
+.submoduleList button:focus-visible { outline: 2px solid var(--gs-accent); outline-offset: -2px; }
+@container (min-width: 660px) {
+  .submoduleLayout { flex-direction: row; }
+  .submoduleTree:not([hidden]) {
+    flex-basis: clamp(230px, 34%, 380px); min-width: 0;
+    border-bottom: 0; border-right: 1px solid var(--gs-border-soft);
+  }
+}

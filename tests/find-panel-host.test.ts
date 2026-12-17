@@ -42,6 +42,10 @@ const bar = code(read('DiffFindBar.tsx'))
 const css = code(panelCssSource())
 
 describe("the armed editor's find panel", () => {
+  it('contains sticky CodeMirror panels below the editor toolbar menus', () => {
+    expect(css).toMatch(/\.cmHost\s*\{[^}]*\bisolation:\s*isolate\b/)
+  })
+
   it('is handed to CodeMirror as the panel container', () => {
     expect(editor, 'CodeEditor should configure panels({ topContainer }) from its panelHost prop')
       .toMatch(/panels\(\{\s*topContainer:[^}]*panelHost/)
@@ -88,7 +92,7 @@ describe("the armed editor's find panel", () => {
 describe("the un-armed pane's find", () => {
   it('walks both columns through the shared bar, and only while no editor is armed', () => {
     expect(views, 'the side pane binds the bar to findInSides over its two column texts')
-      .toMatch(/useDiffFind\(useCallback\(\(query: string\) => findInSides\(leftLines, rightLines, query\)/)
+      .toMatch(/useDiffFind\(useCallback\(\(query: string, options: FindOptions\) => findInSides\(leftLines, rightLines, query, undefined, options\)/)
     expect(views, 'the bar renders for rows, never beside the editor’s own panel')
       .toMatch(/find\.open && bodyState\.kind === 'rows' \? <DiffFindBar/)
   })
@@ -104,7 +108,7 @@ describe("the un-armed pane's find", () => {
   })
 
   it('paints hits in both aligned columns, per visible cell', () => {
-    const hits = views.match(/hits=\{finding && row\.(left|right) !== null \? rowHitRanges\(row\.\1\.text, find\.query\) : NO_RANGES\}/g) ?? []
+    const hits = views.match(/hits=\{finding && row\.(left|right) !== null \? rowHitRanges\(row\.\1\.text, find\.query, find\.options\) : NO_RANGES\}/g) ?? []
     expect(hits.map(m => /row\.(left|right) !==/.exec(m)![1]).sort()).toEqual(['left', 'right'])
     const current = views.match(/currentCol=\{currentColIn\(find\.currentHit, i, '(left|right)'\)\}/g) ?? []
     expect(current.length).toBe(2)

@@ -117,6 +117,7 @@ describe('rowWindowForMount', () => {
     const scrolled = rowWindow(10_000, 800, 4_000)
     const held = { mountKey: 'before', rowCount: 4_000, win: scrolled }
     expect(rowWindowForMount(held, 4_000, 'after')).toEqual(rowWindow(0, 0, 4_000))
+    expect(rowWindowForMount(held, 4_000, 'compact', 24)).toEqual(rowWindow(0, 0, 4_000, 24))
     expect(rowWindowForMount(held, 4_000, 'before')).toBe(scrolled)
   })
 })

@@ -14,6 +14,7 @@
 import type { ReactNode, RefObject } from 'react'
 
 import { formatHits } from './diff-find.ts'
+import { FIND_SHORTCUTS } from './find-shortcuts.ts'
 import type { DiffFind } from './use-diff-find.ts'
 import { useScrollGutter } from './use-scroll-gutter.ts'
 import type { Translate } from './git-workbench-types.ts'
@@ -65,6 +66,16 @@ export function DiffFindBar({ find, t }: { find: DiffFind; t: Translate }): Reac
       <span className={css.sideNavCount} aria-live="polite">
         {finding ? formatHits(find.index, find.current) : ''}
       </span>
+      {FIND_SHORTCUTS.map(({ option, shortcut }) => {
+        const label = option === 'caseSensitive' ? t('findMatchCase') : t('findWholeWord')
+        return (
+          <button
+            key={option} type="button" className={css.blockBtn} aria-label={label}
+            title={label + ' (' + shortcut + ')'} aria-keyshortcuts={shortcut}
+            aria-pressed={find.options[option]} onClick={() => find.toggle(option)}
+          >{option === 'caseSensitive' ? 'Aa' : '|ab|'}</button>
+        )
+      })}
       <button type="button" className={css.blockBtn} title={t('findPrev')} aria-label={t('findPrev')} disabled={none} onClick={() => { find.step(-1) }}><NavGlyph of="prev" /></button>
       <button type="button" className={css.blockBtn} title={t('findNext')} aria-label={t('findNext')} disabled={none} onClick={() => { find.step(1) }}><NavGlyph of="next" /></button>
       <button type="button" className={css.blockBtn} title={t('findClose')} aria-label={t('findClose')} onClick={find.close}>×</button>

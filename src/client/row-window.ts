@@ -89,10 +89,12 @@ export interface HeldRowWindow {
 }
 
 /** Return the held window when it belongs to this diff, otherwise a fresh top window. */
-export function rowWindowForMount(held: HeldRowWindow, rowCount: number, mountKey: string): RowWindow {
+export function rowWindowForMount(
+  held: HeldRowWindow, rowCount: number, mountKey: string, rowH = DIFF_ROW_H, wholeBelow = WINDOW_WHOLE_BELOW,
+): RowWindow {
   return held.rowCount === rowCount && held.mountKey === mountKey
     ? held.win
-    : rowWindow(0, 0, rowCount)
+    : rowWindow(0, 0, rowCount, rowH, undefined, wholeBelow)
 }
 
 /** Fit a held window to a new row count, keeping the reader's place.
@@ -138,6 +140,7 @@ function sane(value: number, fallback: number): number {
  * @param rowCount - how many rows the file has.
  * @param rowH - row height in px.
  * @param overscan - rows to keep beyond each edge.
+ * @param wholeBelow - render small lists whole. Pass zero for expensive interactive rows.
  * @returns the rows to render and the spacer heights standing in for the rest.
  */
 export function rowWindow(
@@ -146,10 +149,11 @@ export function rowWindow(
   rowCount: number,
   rowH: number = DIFF_ROW_H,
   overscan: number = WINDOW_OVERSCAN,
+  wholeBelow: number = WINDOW_WHOLE_BELOW,
 ): RowWindow {
   const rows = Math.max(0, Math.trunc(rowCount))
   const height = sane(rowH, DIFF_ROW_H)
-  if (rows <= WINDOW_WHOLE_BELOW) return { start: 0, end: rows, padTop: 0, padBottom: 0 }
+  if (rows <= wholeBelow) return { start: 0, end: rows, padTop: 0, padBottom: 0 }
 
   const top = Number.isFinite(scrollTop) && scrollTop > 0 ? scrollTop : 0
   const view = sane(viewportH, ASSUMED_VIEWPORT_PX)

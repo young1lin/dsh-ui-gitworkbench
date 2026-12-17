@@ -90,7 +90,7 @@ describe('persistent hunk toolbar wiring', () => {
   })
 
   it('keeps dirty state in the disabled rule rather than the visibility rule', () => {
-    expect(variable('barDisabled').initializer?.getText(ast)).toBe('blockActionsDisabled(dirty, pendingBlock)')
+    expect(variable('barDisabled').initializer?.getText(ast)).toBe('patchPending || blockActionsDisabled(dirty, pendingBlock)')
     expect(call('currentActionBlock').arguments.map(argument => argument.getText(ast))).not.toContain('dirty')
   })
 

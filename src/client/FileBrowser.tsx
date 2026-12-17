@@ -23,15 +23,19 @@
  * @module @young1lin/dsh-ui-gitworkbench/client/FileBrowser
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import css from './GitWorkbenchPanel.module.css'
 import { CodeEditor } from './CodeEditor.tsx'
 import { buildDirTree } from './dir-tree.ts'
-import { ancestorsOf, isIgnoredPath, mergePaths, rootFiles, searchRows, splitIgnored, treeRows, type FileRow } from './file-rows.ts'
+import { ancestorsOf, isIgnoredPath, mergePaths, rootFiles, splitIgnored, treeRows } from './file-rows.ts'
+import { useFileSearch } from './use-file-search.ts'
+import { useRowWindow } from './use-row-window.ts'
 import { NO_IGNORED_READS, anyDirTruncated, attachReads, rememberDir, type DirRead } from './ignored-cache.ts'
-import { openAt, reconcilePlace, toggleDir, type FilesPlace } from './files-place.ts'
+import { NO_PLACE, openAt, reconcilePlace, toggleDir, type FilesPlace } from './files-place.ts'
 import { sameList } from './stable-list.ts'
+import { affectsFile } from './worktree-view.ts'
+import { useRefreshQueue } from './use-refresh-queue.ts'
 import { PathDirGlyph, PathFileGlyph } from './glyphs.tsx'
 import { AddExcerptButton, AddFileButton, FileMenuButton, useFileActions } from './FileActions.tsx'
 import { IconActionButton } from './IconActionButton.tsx'
@@ -51,30 +55,31 @@ import {
   type EditState, type WriteResult,
 } from './side-edit.ts'
 import { lineEndingOf, withLineEnding } from './line-endings.ts'
-import type { BlameAnswer, BlameLine, FileImage, FileSides, FilesTree, RepoTreeAnswer, SideLayer, Translate } from './GitWorkbenchPanel.tsx'
+import type { BlameAnswer, BlameLine, FileImage, FileSides, FilesTree, RepoTreeAnswer, SideLayer, Translate, WorkbenchProps } from './GitWorkbenchPanel.tsx'
 
-/** Most search hits rendered at once — a one-letter query must not paint a
- *  whole repository into the DOM. */
-const SEARCH_CAP = 300
+const FILE_ROW_HEIGHT = 24 // --gs-h-compact
 
 /** Indent per tree level, in em. Matches the changes tree's own step. */
 const INDENT_EM = 0.85
 
-/** Files rendered per directory before the rest become one "and N others"
- *  row. A generated directory can hold thousands, and every row is a button
- *  and two icons — the cost is DOM nodes, not the walk that produced them.
- *  The history filter's path picker has capped at this number since it
- *  shipped; the search box is the way to a file in a crowded directory. */
-const FILES_PER_DIR = 100
-
 export function FileBrowser({
   t, palette, statsPath, extraPaths, gen, treeStyle, treeRef, divider, place, onPlace, cached, onTree, wrap,
   fetchRepoTree, fetchIgnoredDir, fetchFileSides, writeChecked, fetchBlame, fetchFileImage, onSaved, onDirtyChange, onShowHistory,
-  docked = false, onShowCode, onShowFiles,
+  docked = false, onShowCode, onShowFiles, submodulePaths, onOpenSubmodule, onCancelSubmodule, prepareModule, clearIntent,
+  visible = true, subscribeToChanges, openingModule = false,
 }: {
   docked?: boolean
   onShowCode?: () => void
   onShowFiles?: () => void
+  /** Gitlinks open a child repository through the drawer's unsaved-edits guard. */
+  submodulePaths?: ReadonlySet<string>
+  openingModule?: boolean
+  prepareModule?: (path: string) => void
+  clearIntent?: () => void
+  onOpenSubmodule?: (path: string, confirmed?: boolean) => void | Promise<'file' | void>
+  onCancelSubmodule?: () => void
+  visible?: boolean
+  subscribeToChanges?: WorkbenchProps['subscribeToChanges']
   t: Translate
   palette: string
   statsPath: string | undefined
@@ -132,7 +137,7 @@ export function FileBrowser({
    *  explanation reads as a bug. */
   const [vanished, setVanished] = useState<string | null>(null)
   const [editorSelection, setEditorSelection] = useState<EditorSelection | null>(null)
-  const [sides, setSides] = useState<FileSides | null>(null)
+  const [answerSides, setSides] = useState<FileSides | null>(null)
   const [loading, setLoading] = useState(false)
   const [edit, setEdit] = useState<EditState>(DISARMED)
   const [saving, setSaving] = useState(false)
@@ -155,9 +160,14 @@ export function FileBrowser({
   /** The line whose commit the reader asked to see, 1-based. */
   const [picked, setPicked] = useState<number | null>(null)
   const [refetch, setRefetch] = useState(0)
+  const { revision: treeGen, refresh: refreshTree, begin: beginTree } = useRefreshQueue()
+  const { revision: fileGen, refresh: refreshFile, begin: beginFile } = useRefreshQueue()
   /** Which file the buffer currently belongs to, so a refetch can be told
    *  apart from a genuine open. */
   const openRef = useRef<string | null>(null)
+  // Only a click may enter a checkout. Restoring a prior selection on Back
+  // must never immediately jump into the same child again.
+  const requestedFile = useRef<string | null>(null)
   /**
    * Files this view has actually shown, on disk, since it mounted.
    *
@@ -173,12 +183,46 @@ export function FileBrowser({
   const [grammarTick, setGrammarTick] = useState(0)
 
   const dirty = isDirty(edit)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+  const links = onOpenSubmodule ? submodulePaths : undefined
+  // Never put the last file's buffer or actions under the next file's name.
+  const sides = openRef.current === open ? answerSides : null
+  const learnedLink = onOpenSubmodule && answerSides?.submodule ? openRef.current : null
+  const showLink = !!onOpenSubmodule && !dirty && !!sides?.submodule
 
   useEffect(() => subscribeGrammarLoaded(() => { setGrammarTick(n => n + 1) }), [])
   useEffect(() => { onDirtyChange(dirty) }, [dirty, onDirtyChange])
 
+  // Give a checkout switch priority over refreshing the tree being left.
+  // On cancellation flush one update, scoped to the file still on screen.
+  const deferred = useRef<{ root?: string; tree?: boolean; file?: string }>({})
+  useEffect(() => {
+    if (!visible || !statsPath || !subscribeToChanges) return
+    const changes = deferred.current
+    if (!openingModule && changes.root === statsPath) {
+      if (changes.tree) refreshTree()
+      if (changes.file === open) refreshFile()
+      deferred.current = {}
+    }
+    return subscribeToChanges(statsPath, frame => {
+      if (frame.type !== 'change') return
+      const { paths } = frame.change
+      const affected = open !== null && affectsFile(statsPath, paths, open)
+      if (openingModule) {
+        if (deferred.current.root !== statsPath) deferred.current = { root: statsPath }
+        if (paths === null) deferred.current.tree = true
+        if (affected) deferred.current.file = open
+        return
+      }
+      if (paths === null) refreshTree()
+      if (affected) refreshFile()
+    }, false)
+  }, [visible, statsPath, subscribeToChanges, open, openingModule, refreshTree, refreshFile])
+
   // The repository's paths.
   useEffect(() => {
+    if (!visible) return
     const ctrl = new AbortController()
     let alive = true
     void fetchRepoTree(statsPath, ctrl.signal)
@@ -187,10 +231,11 @@ export function FileBrowser({
         // A refresh starts the lazy children over: the tree they were read
         // against is gone. The ignored fields are optional against an older
         // host half, which then simply has no ignored rows to show.
-        onTree(() => ({
-          paths: answer.paths,
+        const ignored = answer.ignored ?? []
+        onTree(prev => ({
+          paths: sameList(prev.paths, answer.paths) ? prev.paths : answer.paths,
           truncated: answer.truncated,
-          ignored: answer.ignored ?? [],
+          ignored: sameList(prev.ignored, ignored) ? prev.ignored : ignored,
           ignoredTruncated: answer.ignoredTruncated ?? false,
           // Omitted, not undefined: the field says WHY the listing is missing,
           // and a present-but-undefined key would read as an empty reason.
@@ -199,21 +244,29 @@ export function FileBrowser({
         }))
       })
       .catch(() => { /* an old host half: the tree stays empty and says so */ })
+      .finally(beginTree(ctrl.signal))
     return () => { alive = false; ctrl.abort() }
-  }, [fetchRepoTree, statsPath, gen, onTree])
+  }, [visible, fetchRepoTree, statsPath, gen, treeGen, onTree, beginTree])
 
   // The open file's text. `unstaged` is the layer whose target is the file on
   // disk — the only one this view is about.
   useEffect(() => {
-    if (open === null) { setSides(null); setEdit(DISARMED); return }
+    if (!visible) return
+    if (open === null) { setLoading(false); setSides(null); setEdit(DISARMED); return }
     const ctrl = new AbortController()
     let alive = true
+    const failed = () => {
+      if (!alive || (openRef.current === open && dirtyRef.current)) return
+      setSides(null)
+      setEdit(DISARMED)
+    }
     setLoading(true)
     void fetchFileSides(statsPath, open, 'unstaged', ctrl.signal)
       .then(answer => {
         if (!alive) return
-        setSides(answer)
-        if (answer === null) { setEdit(DISARMED); return }
+        const clicked = requestedFile.current === open
+        requestedFile.current = null
+        if (answer === null) { failed(); return }
         // A NEW file adopts the payload outright; a refetch of the SAME file
         // — the drawer's poll, a worktree switch, the refetch a refused save
         // triggers — goes through applySides, which keeps a dirty buffer and
@@ -224,18 +277,22 @@ export function FileBrowser({
         // must not hold disarmed, so the text is on screen under the notice.
         const fresh = openRef.current !== open
         openRef.current = open
+        // A replacement binary or oversized file must not hide an unsaved editor.
+        if (fresh || !dirtyRef.current) setSides(answer)
+        if (clicked && answer.submodule) void acts.current.onOpenSubmodule?.(open, true)
         // An empty target sha means git has no blob for it: the path is not a
         // file on disk, so this view never showed it.
         if (answer.targetSha.length > 0 && open !== null) shownRef.current.add(open)
         setEdit(prev => fresh || !prev.armed ? openSides(answer) : applySides(prev, answer))
       })
-      .catch(() => { if (alive) { setSides(null); setEdit(DISARMED) } })
+      .catch(failed)
+      .finally(beginFile(ctrl.signal))
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false; ctrl.abort() }
-  }, [open, fetchFileSides, statsPath, gen, refetch])
+  }, [visible, open, fetchFileSides, statsPath, gen, refetch, fileGen, beginFile])
 
   useEffect(() => {
-    if (!blameOn || open === null) { setBlame(null); setBlameFailed(false); return }
+    if (!visible || !blameOn || open === null || showLink) { setBlame(null); setBlameFailed(false); return }
     const ctrl = new AbortController()
     let alive = true
     setBlameFailed(false)
@@ -247,7 +304,7 @@ export function FileBrowser({
       })
       .catch(() => { if (alive) { setBlame(null); setBlameFailed(true) } })
     return () => { alive = false; ctrl.abort() }
-  }, [blameOn, open, fetchBlame, statsPath, gen])
+  }, [visible, blameOn, open, showLink, fetchBlame, statsPath, gen, refetch, fileGen])
 
   // A file the text side declined may still be worth showing. `sides` is the
   // trigger rather than the file's name because the name is not evidence:
@@ -256,7 +313,7 @@ export function FileBrowser({
   // `sides` gets a new identity only on a real refetch — the drawer does not
   // poll this view.
   useEffect(() => {
-    if (open === null || sides === null || !shouldAskForImage(open, sides)) { setImage(null); return }
+    if (!visible || open === null || showLink || sides === null || !shouldAskForImage(open, sides)) { setImage(null); return }
     const asked = open
     const ctrl = new AbortController()
     let alive = true
@@ -266,7 +323,7 @@ export function FileBrowser({
       // throws; the text side's own verdict then stands, unchanged.
       .catch(() => { if (alive) setImage({ path: asked, answer: null }) })
     return () => { alive = false; ctrl.abort() }
-  }, [open, sides, fetchFileImage, statsPath])
+  }, [visible, open, showLink, sides, fetchFileImage, statsPath])
 
   /**
    * The untracked paths, held at one identity for as long as they say the same
@@ -332,12 +389,16 @@ export function FileBrowser({
   )
   /** Whether a directory the reader can still see was cut at the host's cap. */
   const dirCut = useMemo(() => anyDirTruncated(children), [children])
-  const rows = useMemo(
-    () => query.trim().length > 0
-      ? searchRows(all, query, SEARCH_CAP)
-      : treeRows(tree, roots, expanded, FILES_PER_DIR),
-    [query, all, tree, roots, expanded],
-  )
+  const needle = query.trim().toLowerCase()
+  const matches = useFileSearch(all, needle)
+  const treeList = useMemo(() => treeRows(tree, roots, expanded), [tree, roots, expanded])
+  const rows = needle ? matches : treeList
+  const listRef = useRef<HTMLUListElement>(null)
+  const listKey = `${statsPath ?? ''}\0${needle}`
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [listKey])
+  const win = useRowWindow(listRef, rows?.length ?? 0, listKey, true, FILE_ROW_HEIGHT, 0)
 
   useEffect(() => { setPicked(null) }, [open, blameOn])
   useEffect(() => { setAsSource(false) }, [open])
@@ -346,15 +407,15 @@ export function FileBrowser({
   // the file that was open. Settled only once the new list has arrived, and
   // never out from under unsaved edits: those are guarded one level up, where
   // the tab and source switches are asked about.
+  // Typing into the search box changes place, but cannot remove the open file.
+  const missing = useMemo(() => reconcilePlace({ ...NO_PLACE, open }, all).vanished, [open, all])
   useEffect(() => {
-    if (dirty) return
-    const settled = reconcilePlace(place, all)
-    if (settled.vanished === null) return
-    onPlace(settled.place)
-    setVanished(shownRef.current.has(settled.vanished) ? settled.vanished : null)
+    if (dirty || missing === null) return
+    onPlace({ ...place, open: null })
+    setVanished(shownRef.current.has(missing) ? missing : null)
     setSides(null)
     setEdit(DISARMED)
-  }, [all, place, dirty, onPlace])
+  }, [missing, place, dirty, onPlace])
 
   const ending = useMemo(() => sides === null ? null : lineEndingOf(sides.targetText), [sides])
   const refusal = sides === null ? null : armRefusal(sides, ending)
@@ -443,8 +504,10 @@ export function FileBrowser({
   /** Open a file, revealing it in the tree — and asking first if the buffer
    *  holds edits, because opening another file drops them. */
   const openFile = (path: string): void => {
+    onCancelSubmodule?.()
     if (path === open) { onShowCode?.(); return }
     if (dirty) { setPending(path); onShowCode?.(); return }
+    requestedFile.current = path
     setSaveFailed(null)
     setVanished(null)
     onPlace(openAt(place, path))
@@ -464,6 +527,7 @@ export function FileBrowser({
   const attempts = useRef<Map<string, number>>(new Map())
 
   const foldDir = (path: string): void => {
+    onCancelSubmodule?.()
     // Folding disowns whatever read is in flight for this row: its answer must
     // not land on a later expansion, and a re-expand has to be free to ask
     // again rather than wait on a read nobody will accept.
@@ -515,10 +579,6 @@ export function FileBrowser({
     }
   }
 
-  // A directory can end with both markers, and they share a path and a
-  // depth; `more` is what separates them.
-  const rowKey = (row: FileRow): string => `${row.kind}:${row.path}:${row.more ?? ''}`
-
   /**
    * Click targets for the memoised rows.
    *
@@ -528,8 +588,8 @@ export function FileBrowser({
    * their identity — would rebuild every row on every render, which is the
    * cost this memo exists to remove.
    */
-  const acts = useRef({ foldDir, openFile, foldIfOpen })
-  acts.current = { foldDir, openFile, foldIfOpen }
+  const acts = useRef({ foldDir, openFile, foldIfOpen, onOpenSubmodule, prepareModule, clearIntent })
+  acts.current = { foldDir, openFile, foldIfOpen, onOpenSubmodule, prepareModule, clearIntent }
 
   /** What eviction must not touch: the directories standing open, and the
    *  ancestors of the open file — whose path has to stay in the browsable
@@ -582,50 +642,41 @@ export function FileBrowser({
   // once. A directory read while its parent is still unread grafts itself the
   // moment the parent's read creates the node for it.
   useEffect(() => {
+    if (!visible) return
     for (const dir of place.expanded) {
       if (children.reads[dir] === undefined && isIgnoredPath(dir, ignoredFilesOf, collapsedOf)) {
         loadDirChildren(dir)
       }
     }
-  }, [place.expanded, children, ignoredFilesOf, collapsedOf, loadDirChildren])
+  }, [visible, place.expanded, children, ignoredFilesOf, collapsedOf, loadDirChildren])
 
   /**
    * `t` arrives in the host's slot props and its identity is not ours to rely
    * on, so the memo watches the STRING it produces instead: that is what has
    * to change when the language does, and it costs one lookup per render.
    */
-  const langKey = t('filesMore', { count: 0 })
+  const openModuleLabel = t('openSubmodule')
   /** Same trick for the ignored rows' title suffix. */
   const ignoredLabel = t('filesIgnored')
 
-  /**
-   * The rendered rows.
-   *
-   * An expanded tree is thousands of `li`s, each with a button and two icons,
-   * and the drawer re-renders on every poll. Handing React the SAME element
-   * array lets it skip the subtree entirely; rebuilding it was measured at
-   * ~180ms per poll with 1,462 rows on screen, growing with every directory
-   * the reader opens — the shape of "it gets laggy once there are a lot of
-   * files".
-   */
-  const list = useMemo(() => rows.map(row => {
+  // Keep the same row elements across polls and editor updates.
+  const list = useMemo(() => rows?.slice(win.start, win.end).map(row => {
     /** Ignored territory, by file or by descent from a collapsed directory.
      *  The active row is exempt in the className below: being the file on
      *  screen is the louder state, and the two must not fight. */
-    const ignored = row.kind !== 'more' && isIgnoredPath(row.path, ignoredFilesOf, collapsedOf)
+    const ignored = isIgnoredPath(row.path, ignoredFilesOf, collapsedOf)
+    const link = row.kind === 'file' && (links?.has(row.path) || learnedLink === row.path)
+    const file = row.kind === 'file' && !link
     return (
-    <li key={rowKey(row)} className={css.fileBrowserRow}>
-      {row.kind === 'more' ? (
-        <span
-          className={css.fbMore}
-          style={{ paddingLeft: `${0.4 + row.depth * INDENT_EM}em` }}
-        >{t('filesMore', { count: row.hidden ?? 0 })}</span>
-      ) : (
+    <li key={`${row.kind}:${row.path}`} className={css.fileBrowserRow}>
       <button
         type="button"
         title={ignored ? `${row.path} — ${ignoredLabel}` : row.path}
-        aria-expanded={row.kind === 'dir' ? row.open : undefined}
-        {...row.kind === 'file' ? fileActions({ path: row.path }) : {}}
+        aria-label={link ? openModuleLabel + ' ' + row.path : undefined}
+        onPointerEnter={link ? () => acts.current.prepareModule?.(row.path) : undefined}
+        onPointerLeave={link ? () => acts.current.clearIntent?.() : undefined}
+        aria-expanded={row.kind === 'dir' && !link ? row.open : undefined}
+        {...file ? fileActions({ path: row.path }) : {}}
         className={row.kind === 'file' && row.path === open
           ? `${css.fbRow} ${css.fbRowActive}`
           : ignored
@@ -633,12 +684,16 @@ export function FileBrowser({
             : css.fbRow}
         style={{ paddingLeft: `${0.4 + row.depth * INDENT_EM}em` }}
         onClick={() => {
-          row.kind === 'dir' ? acts.current.foldDir(row.path) : acts.current.openFile(row.path)
+          if (link) void acts.current.onOpenSubmodule?.(row.path)?.then(result => {
+            if (result === 'file') acts.current.openFile(row.path)
+          })
+          else if (row.kind === 'dir') acts.current.foldDir(row.path)
+          else acts.current.openFile(row.path)
         }}
       >
-        {row.kind === 'dir' ? (
+        {!file ? (
           <>
-            <span className={`${css.chevron} ${row.open ? css.chevronOpen : ''}`}>▸</span>
+            <span className={`${css.chevron} ${row.open && !link ? css.chevronOpen : ''}`}>▸</span>
             <PathDirGlyph />
           </>
         ) : (
@@ -647,16 +702,13 @@ export function FileBrowser({
             <PathFileGlyph path={row.path} />
           </>
         )}
-        <span className={row.kind === 'dir' ? css.fbDirName : css.fbFileName}>{row.name}</span>
+        <span className={file ? css.fbFileName : css.fbDirName}>{row.name}</span>
       </button>
-      )}
-      {row.kind === 'file' ? <FileMenuButton file={{ path: row.path }} /> : null}
+      {file ? <FileMenuButton file={{ path: row.path }} /> : null}
     </li>
     )
   }),
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `t` is read through
-  // `langKey`, and the handlers through `acts`; see both comments above.
-  [rows, open, langKey, ignoredLabel, ignoredFilesOf, collapsedOf, fileActions])
+  [rows, win.start, win.end, open, links, learnedLink, openModuleLabel, ignoredLabel, ignoredFilesOf, collapsedOf, fileActions])
 
   const quote = open === null ? null : editorQuote(open, editorSelection, null, dirty)
   const fileControls = open === null ? null : (
@@ -672,7 +724,11 @@ export function FileBrowser({
           <IconActionButton icon="revert" label={t('fileRevert')}
             className={css.blockBtn}
             disabled={!dirty || saving}
-            onClick={() => { setSaveFailed(null); setEdit(prev => ({ ...prev, buffer: prev.baseText })) }}
+            onClick={() => {
+              setSaveFailed(null)
+              setEdit(prev => ({ ...prev, buffer: prev.baseText }))
+              if (edit.conflict) setRefetch(n => n + 1)
+            }}
           />
         </>
       ) : null}
@@ -713,26 +769,38 @@ export function FileBrowser({
             takes the note away instead of leaving it standing. */}
         {dirCut ? <div className={css.fbNote}>{t('filesIgnoredCut')}</div> : null}
         {ignoredError !== undefined ? <div className={css.fbNote}>{t('filesIgnoredFailed')}</div> : null}
-        {rows.length === 0 ? (
+        {!rows ? (
+          <div className={css.empty}>{t('loading')}</div>
+        ) : rows.length === 0 ? (
           <div className={css.empty}>{all.length === 0 ? t('filesEmpty') : t('filesNoMatch')}</div>
         ) : (
-          <ul className={css.fbList}>{list}</ul>
+          <ul ref={listRef} className={css.fbList}>
+            {win.padTop > 0 ? <li className={css.windowSpacer} style={{ height: win.padTop }} aria-hidden="true" /> : null}
+            {list}
+            {win.padBottom > 0 ? <li className={css.windowSpacer} style={{ height: win.padBottom }} aria-hidden="true" /> : null}
+          </ul>
         )}
       </div>
       {divider}
       <div className={css.fbMain} data-gs-part="fileView">
+        {open !== null ? (
+          <EditorToolbar file={docked ? <DockFileNavigation t={t} file={{ path: open }} version={{ kind: 'working' }}
+            onList={() => onShowFiles?.()} /> : undefined} className={css.fbHeader}>
+            {docked ? null : <span className={css.fbPath} title={open}>{open}</span>}
+            {!showLink && docked && quote ? <AddExcerptButton file={{ path: open }} {...quote} /> : null}
+            {showLink ? null : docked ? <EditorMenu t={t} file={{ path: open }}>{fileControls}</EditorMenu> : fileControls}
+          </EditorToolbar>
+        ) : null}
         {open === null ? (
           <div className={css.empty}>
             {vanished === null ? t('filesPick') : t('filesVanished', { path: vanished })}
           </div>
+        ) : showLink && onOpenSubmodule ? (
+          <div className={css.empty}>
+            <button type="button" className={css.blockBtn} onClick={() => onOpenSubmodule(open)}>{t('openSubmodule')}</button>
+          </div>
         ) : (
           <>
-            <EditorToolbar file={docked ? <DockFileNavigation t={t} file={{ path: open }} version={{ kind: 'working' }}
-              onList={() => onShowFiles?.()} /> : undefined} className={css.fbHeader}>
-              {docked ? null : <span className={css.fbPath} title={open}>{open}</span>}
-              {docked && quote ? <AddExcerptButton file={{ path: open }} {...quote} /> : null}
-              {docked ? <EditorMenu t={t} file={{ path: open }}>{fileControls}</EditorMenu> : fileControls}
-            </EditorToolbar>
             {pending !== null ? (
               <div className={css.sideNotice}>
                 {t('filesUnsavedAsk')}
@@ -746,6 +814,7 @@ export function FileBrowser({
                       setEdit(DISARMED)
                       setSaveFailed(null)
                       setVanished(null)
+                      requestedFile.current = next
                       onPlace(openAt(place, next))
                       onShowCode?.()
                     }}
@@ -758,7 +827,9 @@ export function FileBrowser({
                 </span>
               </div>
             ) : null}
-            {sides && !sides.binary && !sides.tooLarge && (ending || refusal) ? (
+            {sides?.submodule ? (
+              <div className={css.sideNotice}>{t('submoduleReadOnly')}</div>
+            ) : sides && !sides.binary && !sides.tooLarge && (ending || refusal) ? (
               <div className={`${css.sideNotice} ${css.sideReadOnly}`}
                 title={refusal === 'encoding' ? t('fileReadOnlyEncoding') : refusal === 'mixed' ? t('mixedEndingNotice') : refusal === 'cr' ? t('crEndingNotice') : undefined}>
                 <span>{[ending === 'mixed' ? t('lineEndingMixed') : ending, refusal && t('readOnlyShort')].filter(Boolean).join(' · ')}</span>

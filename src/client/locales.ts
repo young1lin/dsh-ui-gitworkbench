@@ -27,7 +27,10 @@ export type WorkbenchKey =
   | 'workbenchTitle' | 'codeAddSelection' | 'codeAddHunk' | 'codeAddHint' | 'codeReferenceHeading' | 'codeAdded' | 'codeCopy'
   | 'unchangedLines' | 'inlineDiff' | 'splitDiff' | 'showFileList' | 'hideFileList'
   | 'dockMore' | 'dockShowCommits' | 'dockResumeCode' | 'dockBackFiles' | 'dockPreviousFile' | 'dockNextFile'
-  | 'changeActions' | 'readOnlyShort' | 'encodingReadOnlyShort' | 'readOnlyDetails'
+  | 'changeActions' | 'readOnlyShort' | 'encodingReadOnlyShort' | 'readOnlyDetails' | 'submoduleReadOnly'
+  | 'submoduleFiles' | 'submoduleCommits'
+  | 'submoduleFileCount' | 'submoduleBack' | 'submodulePick' | 'submoduleNoChanges' | 'submoduleTooLarge' | 'submoduleUnavailable'
+  | 'openSubmodule' | 'submoduleParent' | 'chooseSubmodule' | 'switchSubmodule' | 'checkingModule'
   | 'lineEndingMixed' | 'lineEndingChange' | 'diffLineEndingChange' | 'mixedEndingNotice' | 'crEndingNotice'
   | 'editorActions' | 'currentFile' | 'currentSource' | 'repositoryMenu' | 'chooseWorktree' | 'appearance'
   | 'nameCopyActions' | 'copyBranchName' | 'copyWorktreeName' | 'copyWorktreePath'
@@ -44,12 +47,13 @@ export type WorkbenchKey =
   | 'tabsLabel' | 'tabChanges' | 'tabHistory' | 'tabCompare' | 'tabFiles'
   // the Files tab: browse the repository, read a file, blame it, edit it
   | 'fileSearchPlaceholder' | 'filesTruncated' | 'filesEmpty' | 'filesNoMatch' | 'filesPick' | 'filesIgnored' | 'filesIgnoredCut' | 'filesIgnoredFailed'
-  | 'filesUnsavedAsk' | 'filesDiscardOpen' | 'filesMore' | 'filesVanished' | 'fileReadOnlyEncoding'
+  | 'filesUnsavedAsk' | 'filesDiscardOpen' | 'filesVanished' | 'fileReadOnlyEncoding'
   | 'blameWhileEditing' | 'blameLine' | 'blamePick' | 'blameInHistory'
   | 'imageBroken' | 'imageFit' | 'imageActual' | 'imageTooLarge' | 'imageSource' | 'imagePreview'
   | 'prevChange' | 'nextChange' | 'prevChangeHint' | 'nextChangeHint' | 'changeCount' | 'changePosition'
   // find in the unified diff (history and compare), where no editor supplies one
   | 'findInDiff' | 'findHint' | 'findPrev' | 'findNext' | 'findClose'
+  | 'findMatchCase' | 'findWholeWord'
   | 'sourceLabel' | 'workingTree'
   | 'loadingCommit' | 'renamedFrom' | 'binaryFile' | 'loadingDiff' | 'noTextDiff'
   | 'noCommits' | 'historyLabel' | 'historyEnd' | 'loading' | 'maximize' | 'restore'
@@ -86,7 +90,7 @@ export type WorkbenchKey =
   | 'op.ok.discardFolder'
   | 'discardFolderAction' | 'discardFolderBody' | 'discardFolderDeleteWarning' | 'discardFolderFiles'
   | 'discardFolderDeleteFile' | 'discardFolderRestoreFile' | 'discardFolderRenameFile' | 'discardFolderDirty' | 'discardFolderRestart'
-  | 'discardAction' | 'discardTitle' | 'discardConfirm' | 'discardCancel'
+  | 'discardAction' | 'discardTitle' | 'discardConfirm' | 'discardCancel' | 'discardChecking'
   | 'discardBodyRestore' | 'discardBodyDelete' | 'discardBodyUnrename'
   // side-by-side block actions: the three buttons and the roll-back confirmation's wording
   | 'blockStage' | 'blockDiscard' | 'blockUnstage' | 'fileUnstage' | 'blockActionsDirty' | 'blockDiscardBody' | 'blockDiscardBodyDelete'
@@ -162,6 +166,20 @@ export const zh: Record<WorkbenchKey, string> = {
   referenceFrozenCode: '引用时保存的只读快照',
   referenceContentUnavailable: '无法读取此引用的内容。路径或 Git 对象可能已不存在，未切换到其他文件或版本。',
   readOnlyShort: '只读',
+  submoduleReadOnly: '子模块引用只读。请在子模块内修改文件。',
+  openSubmodule: '打开子模块',
+  submoduleParent: '返回上级仓库',
+  chooseSubmodule: '选择子模块',
+  switchSubmodule: '切换同级子模块',
+  checkingModule: '正在核对仓库，当前显示上次的内容',
+  submoduleFiles: '子模块文件',
+  submoduleCommits: '提交 ID',
+  submoduleFileCount: '{count} 个变更文件',
+  submoduleBack: '返回上一级',
+  submodulePick: '点开子模块查看内部改动。',
+  submoduleNoChanges: '当前层没有文件改动。',
+  submoduleTooLarge: '此文件的差异过大，无法预览。',
+  submoduleUnavailable: '无法读取子模块。请检查本地是否已初始化子模块并包含所需的提交。',
   lineEndingMixed: '混合行尾',
   lineEndingChange: '行尾 {from} → {to}',
   diffLineEndingChange: '差异中的行尾 {from} → {to}',
@@ -210,7 +228,6 @@ export const zh: Record<WorkbenchKey, string> = {
   filesIgnoredFailed: '无法列出被忽略的文件。',
   filesEmpty: '这个仓库还没有文件',
   filesNoMatch: '没有匹配的文件',
-  filesMore: '还有 {count} 个，用上面的搜索找',
   filesPick: '从左边选一个文件打开',
   filesVanished: '{path} 已不在仓库里（被删除、重命名，或者切到了没有它的分支）。',
   filesUnsavedAsk: '有未保存的修改，打开其他文件会丢弃它们。',
@@ -302,6 +319,8 @@ export const zh: Record<WorkbenchKey, string> = {
   prevChangeHint: '上一处变更（Shift+F7）',
   nextChangeHint: '下一处变更（F7）',
   findInDiff: '在 diff 中查找',
+  findMatchCase: '区分大小写',
+  findWholeWord: '全词匹配',
   findHint: '查找（Ctrl+F）',
   findPrev: '上一个匹配（Shift+Enter）',
   findNext: '下一个匹配（Enter）',
@@ -406,6 +425,7 @@ export const zh: Record<WorkbenchKey, string> = {
   discardFolderDirty: '文件夹内有未保存的编辑。请先保存或放弃编辑。',
   discardFolderRestart: '重启 DSH Web 并刷新页面后可使用文件夹撤回。',
   discardTitle: '撤回改动？',
+  discardChecking: '正在检查 {path} 的改动…',
   discardConfirm: '撤回',
   discardCancel: '取消',
   // One body per consequence. The dialog never says a generic "are you sure":
@@ -535,6 +555,20 @@ export const en: Record<WorkbenchKey, string> = {
   referenceFrozenCode: 'Read-only snapshot captured with this reference',
   referenceContentUnavailable: 'This reference is unavailable. Its path or Git object may no longer exist. No other file or revision was opened.',
   readOnlyShort: 'Read-only',
+  submoduleReadOnly: 'Submodule link is read-only. Edit files in the submodule.',
+  openSubmodule: 'Open submodule',
+  submoduleParent: 'Back to parent repository',
+  chooseSubmodule: 'Choose submodule',
+  switchSubmodule: 'Switch to sibling submodule',
+  checkingModule: 'Checking repository, showing last view',
+  submoduleFiles: 'Submodule files',
+  submoduleCommits: 'Commit IDs',
+  submoduleFileCount: 'Changed files ({count})',
+  submoduleBack: 'Back to parent',
+  submodulePick: 'Open a submodule to inspect its changes.',
+  submoduleNoChanges: 'No file changes in this layer.',
+  submoduleTooLarge: 'The file diff is too large to preview.',
+  submoduleUnavailable: 'Cannot read this submodule. Check that it is initialized and the required commits are available locally.',
   lineEndingMixed: 'Mixed line endings',
   lineEndingChange: 'Line endings {from} → {to}',
   diffLineEndingChange: 'Line endings in diff {from} → {to}',
@@ -583,7 +617,6 @@ export const en: Record<WorkbenchKey, string> = {
   filesIgnoredFailed: 'Could not list the ignored files.',
   filesEmpty: 'This repository has no files yet',
   filesNoMatch: 'No matching files',
-  filesMore: 'and {count} more — use the search above',
   filesPick: 'Pick a file on the left to open it',
   filesVanished: '{path} is not in the repository any more — deleted, renamed, or on a branch that no longer has it.',
   filesUnsavedAsk: 'You have unsaved edits; opening another file discards them.',
@@ -673,6 +706,8 @@ export const en: Record<WorkbenchKey, string> = {
   prevChangeHint: 'Previous change (Shift+F7)',
   nextChangeHint: 'Next change (F7)',
   findInDiff: 'Find in diff',
+  findMatchCase: 'Match case',
+  findWholeWord: 'Match whole word',
   findHint: 'Find (Ctrl+F)',
   findPrev: 'Previous match (Shift+Enter)',
   findNext: 'Next match (Enter)',
@@ -764,6 +799,7 @@ export const en: Record<WorkbenchKey, string> = {
   discardFolderDirty: 'This folder has unsaved edits. Save or discard them first.',
   discardFolderRestart: 'Restart DSH Web and refresh the page to enable folder rollback.',
   discardTitle: 'Roll back changes?',
+  discardChecking: 'Checking changes in {path}…',
   discardConfirm: 'Roll back',
   discardCancel: 'Cancel',
   discardBodyRestore: '{path} goes back to its committed content. The {added} added and {deleted} deleted lines here cannot be recovered.',

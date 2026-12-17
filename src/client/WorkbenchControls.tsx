@@ -28,7 +28,7 @@ const IMAGE_MAX_BYTES = 3_000_000
  *
  * It never asks a generic "are you sure": the caller hands it a body that names
  * the file and states which consequence is about to happen — the whole-file
- * roll-back's wording derived from the host's own reading of that file, the
+ * roll-back's wording bound to the effect the host must verify, the
  * block roll-back's from the pane's rows. Cancel holds the initial focus and
  * Escape closes, because the default answer to an irreversible question is no.
  *
@@ -103,10 +103,7 @@ export function FolderDiscardContents({ t, folder, plan }: { t: Translate; folde
 }
 
 /**
- * The whole-file roll-back's consequence, in the host's own fresh reading of
- * the file — the difference between "goes back to its committed content" and
- * "leaves the disk and cannot come back" is the entire question the dialog
- * asks, and it is exactly what a stale row gets wrong.
+ * Name the effect the host must verify before it can change the file.
  */
 export function discardBodyText(t: Translate, file: GitFile, plan: DiscardPreview): string {
   if (plan.effect === 'delete') return t('discardBodyDelete', { path: file.path })
@@ -628,7 +625,7 @@ export function useDismissable(open: boolean, setOpen: Dispatch<SetStateAction<b
  *  values), tied by this comment and the probe. */
 const ALL_REFS = '--all'
 
-export function RefPicker({ t, label, value, branches, worktreeBranches, truncated, searchBranches, onPick, allLabel }: {
+export function RefPicker({ t, label, value, branches, worktreeBranches, truncated, searchBranches, onPick, extraLabel, extraValue = ALL_REFS }: {
   t: Translate
   label: string
   value: string
@@ -639,10 +636,9 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
   truncated: boolean
   searchBranches: SearchBranches
   onPick: (ref: string) => void
-  /** When set, an "all branches" entry is offered above the list and shown for
-   *  the {@link ALL_REFS} sentinel — the history picker's answer to "search
-   *  must not require knowing which branch holds the commit". */
-  allLabel?: string
+  /** One special choice before the refs, such as "All branches" or "Working tree". */
+  extraLabel?: string
+  extraValue?: string
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -686,10 +682,10 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
         type="button"
         className={css.refButton}
         aria-expanded={open}
-        title={value.length > 0 ? value : undefined}
+        title={value === extraValue && extraLabel ? extraLabel : value || undefined}
         onClick={() => setOpen(isOpen => !isOpen)}
       >
-        <Elided text={value === ALL_REFS && allLabel !== undefined ? allLabel : (value.length > 0 ? value : '—')} className={css.refValue} />
+        <Elided text={value === extraValue && extraLabel !== undefined ? extraLabel : (value.length > 0 ? value : '—')} className={css.refValue} />
         <span className={css.refCaret}>▾</span>
       </button>
       {open ? (
@@ -703,24 +699,24 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
             onKeyDown={event => { if (event.key === 'Enter' && !pending && first !== undefined) choose(first) }}
           />
           <div className={css.refList} role="listbox" aria-label={label}>
-            {allLabel !== undefined && (needle.length === 0 || allLabel.toLowerCase().includes(needle)) ? (
+            {extraLabel !== undefined && (needle.length === 0 || extraLabel.toLowerCase().includes(needle)) ? (
               <button
                 type="button"
                 role="option"
-                aria-selected={value === ALL_REFS}
-                className={value === ALL_REFS ? `${css.refRow} ${css.refRowActive}` : css.refRow}
-                title={allLabel}
-                onClick={() => choose(ALL_REFS)}
+                aria-selected={value === extraValue}
+                className={value === extraValue ? `${css.refRow} ${css.refRowActive}` : css.refRow}
+                title={extraLabel}
+                onClick={() => choose(extraValue)}
               >
                 <span className={css.refRowSpacer} />
-                <Elided text={allLabel} className={css.refRowName} />
+                <Elided text={extraLabel} className={css.refRowName} />
               </button>
             ) : null}
             {checkedOut.length > 0 && rest.length > 0 ? <div className={css.refGroup}>{t('refWorktrees')}</div> : null}
             {checkedOut.map(ref => row(ref, true))}
             {checkedOut.length > 0 && rest.length > 0 ? <div className={css.refGroup}>{t('refBranches')}</div> : null}
             {rest.map(ref => row(ref, false))}
-            {!pending && !failed && matched.length === 0 && !(allLabel !== undefined && needle.length > 0 && allLabel.toLowerCase().includes(needle)) ? <div className={css.refEmpty}>{t('refNone')}</div> : null}
+            {!pending && !failed && matched.length === 0 && !(extraLabel !== undefined && needle.length > 0 && extraLabel.toLowerCase().includes(needle)) ? <div className={css.refEmpty}>{t('refNone')}</div> : null}
           </div>
           <div className={css.refFoot}>
             {pending ? t('refSearching') : failed ? t('refSearchFailed') : <>
@@ -740,7 +736,7 @@ export function RefPicker({ t, label, value, branches, worktreeBranches, truncat
  * Both sides list the same refs — comparing a branch against itself is possible
  * to express and simply reports nothing, which is clearer than hiding it.
  */
-export function CompareBar({ t, branches, worktreeBranches, truncated, searchBranches, baseRef, headRef, onBaseRef, onHeadRef }: {
+export function CompareBar({ t, branches, worktreeBranches, truncated, searchBranches, baseRef, headRef, onBaseRef, onHeadRef, workingTarget }: {
   t: Translate
   branches: readonly string[]
   worktreeBranches: readonly string[]
@@ -750,6 +746,7 @@ export function CompareBar({ t, branches, worktreeBranches, truncated, searchBra
   headRef: string
   onBaseRef: (ref: string) => void
   onHeadRef: (ref: string) => void
+  workingTarget?: string
 }): ReactNode {
   if (branches.length === 0) return <div className={css.compareBar}>{t('noBranches')}</div>
   return (
@@ -763,6 +760,7 @@ export function CompareBar({ t, branches, worktreeBranches, truncated, searchBra
       <RefPicker
         t={t} label={t('compareHead')} value={headRef}
         branches={branches} worktreeBranches={worktreeBranches} truncated={truncated} searchBranches={searchBranches}
+        extraLabel={workingTarget ? t('workingTree') : undefined} extraValue={workingTarget}
         onPick={onHeadRef}
       />
     </div>

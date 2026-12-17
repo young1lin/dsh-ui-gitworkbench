@@ -1,8 +1,8 @@
 /**
  * What a roll-back click does with the host's answer.
  *
- * The click never acts on its own: it asks the host what rolling this file
- * back WOULD do, and this decides what the answer means. Four answers are
+ * For changes requiring a preview, the host reports what rolling the file
+ * back would do. Four answers are
  * possible and three of them used to collapse into one — the reader who
  * clicked saw the same nothing whether the file was already clean, the host
  * threw, or the request never arrived. "Nothing visibly happened" is the one
@@ -23,13 +23,24 @@
  * @module @young1lin/dsh-ui-gitworkbench/client/discard-flow
  */
 
-/** What the host says rolling one file back would do. */
+import type { GitFileStatus } from './git-workbench-types.ts'
+
+/** The consequence shown in the confirmation. */
 export interface DiscardPreview {
   /** Absent when git reports nothing to roll back for that path. */
   readonly effect?: 'restore' | 'delete' | 'recover' | 'unrename'
   readonly irreversible?: boolean
   readonly previousPath?: string
   readonly error?: string
+}
+
+/**
+ * A modified row can ask for a restore immediately. The host re-plans from
+ * fresh Git status on confirmation and rejects a different expectedEffect.
+ * Deletion, recovery and rename still require the host's preview.
+ */
+export function immediateRestore(status: GitFileStatus): DiscardPreview | null {
+  return status === 'modified' ? { effect: 'restore', irreversible: true } : null
 }
 
 /** The host's reply to `discardPlan`, failure included. */

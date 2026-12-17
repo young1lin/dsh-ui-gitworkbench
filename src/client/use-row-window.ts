@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { rowWindow, rowWindowForMount, sameRowWindow, type HeldRowWindow, type RowWindow } from './row-window.ts'
+import { DIFF_ROW_H, rowWindow, rowWindowForMount, sameRowWindow, type HeldRowWindow, type RowWindow } from './row-window.ts'
 
 /* ---------- shared helpers ---------- */
 
@@ -24,20 +24,23 @@ import { rowWindow, rowWindowForMount, sameRowWindow, type HeldRowWindow, type R
  *                  two readers on the same scroll.
  * @returns the rows to render and the spacer heights standing in for the rest.
  */
-export function useRowWindow(scrollRef: { current: HTMLElement | null }, rowCount: number, mountKey: string, enabled = true): RowWindow {
+export function useRowWindow(
+  scrollRef: { current: HTMLElement | null }, rowCount: number, mountKey: string,
+  enabled = true, rowH = DIFF_ROW_H, wholeBelow?: number,
+): RowWindow {
   const count = Number.isFinite(rowCount) ? Math.max(0, Math.trunc(rowCount)) : 0
   const [held, setHeld] = useState<HeldRowWindow>(() => ({
-    mountKey, rowCount: count, win: rowWindow(0, 0, count),
+    mountKey, rowCount: count, win: rowWindow(0, 0, count, rowH, undefined, wholeBelow),
   }))
   // A file can change while the scroller is temporarily unmounted by loading.
   // Do not paint the previous file's spacer for one frame — derive a fresh top
   // window immediately; the effect below replaces it with the measured one.
-  const visible = rowWindowForMount(held, count, mountKey)
+  const visible = rowWindowForMount(held, count, mountKey, rowH, wholeBelow)
   useEffect(() => {
     const el = scrollRef.current
     if (el === null || !enabled) return
     const read = (): void => {
-      const next = rowWindow(el.scrollTop, el.clientHeight, count)
+      const next = rowWindow(el.scrollTop, el.clientHeight, count, rowH, undefined, wholeBelow)
       setHeld(prev => prev.mountKey === mountKey && prev.rowCount === count && sameRowWindow(prev.win, next)
         ? prev
         : { mountKey, rowCount: count, win: next })
@@ -54,6 +57,6 @@ export function useRowWindow(scrollRef: { current: HTMLElement | null }, rowCoun
       el.removeEventListener('scroll', read)
       observer.disconnect()
     }
-  }, [scrollRef, count, mountKey, enabled])
+  }, [scrollRef, count, mountKey, enabled, rowH, wholeBelow])
   return visible
 }

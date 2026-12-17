@@ -1,6 +1,22 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
+const host = fileURLToPath(new URL('./src/index.ts', import.meta.url)).replaceAll('\\', '/')
+
 export default defineConfig({
+  // As in the host build, TypeScript must lower the stage-3 @Remote decorators.
+  plugins: [{
+    name: 'workbench-host-decorators',
+    enforce: 'pre',
+    async transform(source, id) {
+      if (id !== host) return
+      const ts = await import('typescript')
+      return ts.transpileModule(source, {
+        fileName: id,
+        compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext },
+      }).outputText
+    },
+  }],
   test: {
     // `worktree_enter` checks worktrees out under .agents/worktrees/, each a full
     // copy of this repository — tests included. Without this exclusion a run

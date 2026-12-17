@@ -10,13 +10,12 @@ import { anchorFor, blockNearestTo, blockTopsFromRows, blockTopsFromSideRows, co
 import { DIFF_GRID_PAD_TOP, DIFF_ROW_H } from './row-window.ts'
 import { useChangeNav } from './use-change-nav.ts'
 import { useDiffFind } from './use-diff-find.ts'
-import { currentColIn, findInSides, findInTexts, rowHitRanges } from './diff-find.ts'
+import { currentColIn, findInSides, findInTexts, rowHitRanges, type FindOptions } from './diff-find.ts'
 import { DiffFindBar, FindToggle, SideFindSeat } from './DiffFindBar.tsx'
 import { ChangeNavigation, EditorMenu, EditorToolbar } from './EditorToolbar.tsx'
 import { combineSelections, editorQuote, type EditorSelection } from './editor-quote.ts'
 import {
-  applySaveOk, applySides, armEdit, armRefusal, DISARMED, editableSides, isDirty, markConflict, reloadSides, resetSides,
-  type EditState, type WriteResult,
+  applySaveOk, armEdit, armRefusal, editableSides, isDirty, markConflict, type WriteResult,
 } from './side-edit.ts'
 import { LeaveEditsConfirm } from './LeaveEditsConfirm.tsx'
 import { PaneDivider } from './PaneDivider.tsx'
@@ -39,6 +38,8 @@ import { useCompareBlame } from './use-compare-blame.ts'
 import { finalNewlineChange, inlineBlockAt, savedPatchDiff } from './inline-diff.ts'
 import { changedLineEndings, lineEndingOf, withLineEnding } from './line-endings.ts'
 import css from './GitWorkbenchPanel.module.css'
+import type { SidePreviewCache } from './side-preview-cache.ts'
+import { useSideRead } from './use-side-read.ts'
 
 const SPLIT_MIN = 0.15
 const SPLIT_MAX = 0.85
@@ -47,7 +48,8 @@ const BLOCK_BAR_CLEARANCE = 31
 /* ---------- diff rendering: rows, word-level ranges, syntax pass ---------- */
 
 /** Windowed history/compare diff with a fixed navigation and quote toolbar. */
-export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialLine, blameSource, onToggleBlame }: {
+export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialLine, blameSource, onToggleBlame, allowExcerpt = true }: {
+  allowExcerpt?: boolean
   initialLine?: number
   fileHeader?: ReactNode
   blameSource?: CompareBlameSource
@@ -134,7 +136,7 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
   // Find. History and Compare have no editor to supply a panel, and the
   // browser's own cannot see rows a windowed pane has not rendered — so the
   // pane carries its own (diff-find.ts, use-diff-find.ts).
-  const find = useDiffFind(useCallback((query: string) => findInTexts(texts, query), [texts]), scrollRef, win.start, placeRow)
+  const find = useDiffFind(useCallback((query: string, options: FindOptions) => findInTexts(texts, query, undefined, options), [texts]), scrollRef, win.start, placeRow)
   const finding = find.open && find.query.trim().length > 0
 
   // F7 / Shift+F7, the spelling IDEA's diff viewer taught, on the same element
@@ -160,7 +162,7 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
         <ChangeNavigation t={t} current={Math.min(quoteBlock, changes - 1)} total={changes} onWalk={quoteWalk} />
         {onToggleBlame ? <IconActionButton icon="blame" label={t('blameToggle')} hint={t('blameHint')}
           pressed={blameSource !== undefined} onClick={onToggleBlame} /> : null}
-        {selection.available || changes > 0 ? <AddExcerptButton file={{ path }} kind={selection.available ? 'selection' : 'hunk'} capture={selection.available ? selection.capture : () => {
+        {allowExcerpt && (selection.available || changes > 0) ? <AddExcerptButton file={{ path }} kind={selection.available ? 'selection' : 'hunk'} capture={selection.available ? selection.capture : () => {
           const live = selection.capture()
           if (live) return live
           const bound = bounds[Math.min(quoteBlock, bounds.length - 1)]
@@ -187,7 +189,7 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
         </div> : null}
       </> : null}
       <div ref={scrollRef} className={css.diffScroll} tabIndex={-1} onMouseUp={selection.update} onKeyUp={selection.update}
-        onContextMenu={event => excerptMenu({ path }, selection.read(), event)}>
+        onContextMenu={allowExcerpt ? event => excerptMenu({ path }, selection.read(), event) : undefined}>
     <pre ref={preRef} className={wrap ? `${css.diffPre} ${css.diffPreWrap}` : css.diffPre}>
       {win.padTop > 0 ? <div className={css.diffSpacer} style={{ height: `${win.padTop}px` }} aria-hidden="true" /> : null}
       {visibleRows.map((row, k) => {
@@ -211,7 +213,7 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
             row,
             syntax[i] ?? [],
             // Per visible row: the cost is the viewport's, not the diff's.
-            finding ? rowHitRanges(row.text, find.query) : NO_RANGES,
+            finding ? rowHitRanges(row.text, find.query, find.options) : NO_RANGES,
             find.currentHit !== null && find.currentHit.row === i ? find.currentHit.col : null,
           )}</span>
         </div>
@@ -227,8 +229,8 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
 /* ---------- side-by-side diff rendering (working tree only) ---------- */
 
 /**
- * The working tree's per-file diff as IDEA shows it: one tab per layer of the
- * index, two columns with the whole file, aligned row by row.
+ * One tab per layer of the index. Submodules can show their changed files
+ * or the read-only commit IDs from the parent repository.
  *
  * The rows come from `side-rows.ts` over the layer's full-context diff, so the
  * alignment is read off the diff rather than computed. A change block — a
@@ -238,24 +240,15 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
  * hunk-line indices and the rendered diff's sha, so the host can prove the
  * file has not changed since the pane drew it.
  *
- * The unstaged tab's right column is also EDITABLE (the staged one is not, by
- * design: editing the index would mean writing a blob with no file behind it).
- * Editing arms explicitly — never per keystroke — and the buffer's whole life
- * against the file and the poll is `side-edit.ts`'s to decide: a refresh over
- * a dirty buffer keeps the buffer, a file that moved underneath raises the
- * reload-or-overwrite banner, and the one save path carries the sha the buffer
- * is based on so the host can refuse a stale write. While editing, the layout
- * trades the diff's hole-aligned grid for a dense editor column (same
- * metrics, same gutter rhythm): one grid cannot stay diff-aligned AND hold a
- * dense buffer whenever deletions outrun additions, and re-diffing per
- * keystroke is exactly the editor-library work the first cut declines.
- *
- * `tooLarge` and `binary` fall back to the unified view the pane already had
- * (history and compare keep it unconditionally), with a notice — a silently
- * different view reads as a broken one, not a guarded one.
+ * Only the working tree is editable. A refresh keeps unsaved edits, and
+ * every save carries the buffer's base sha so the host can refuse stale
+ * writes. A dense editor column avoids re-aligning rows on every keystroke.
  */
-export function SideBySideView({ t, path, palette, wrap, preferInline = false, fileHeader, statsPath, fetchSides, writeChecked, scopeKey, gen, fallbackSegment, fallbackLoading, phantomListed, onBlockAction, onSaved, onDirtyChange }: {
+export function SideBySideView({ t, path, palette, wrap, preferInline = false, fileHeader, renderSubmodule, previewOnly = false, previewCache, statsPath, fetchSides, writeChecked, scopeKey, gen, fallbackSegment, fallbackLoading, onNeedFallback, phantomListed, onBlockAction, onSaved, onDirtyChange }: {
+  previewOnly?: boolean
+  previewCache?: SidePreviewCache
   fileHeader?: ReactNode
+  renderSubmodule?: (sides: FileSides, layer: SideLayer) => ReactNode
   preferInline?: boolean
   t: Translate
   path: string
@@ -274,6 +267,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   gen: number
   /** The working tree against HEAD, used if the selected layer cannot be rendered. */
   fallbackSegment: string
+  onNeedFallback?: () => void
   fallbackLoading: boolean
   /** The open file is listed modified while its whole-file diff is empty —
    *  the line-ending phantom. The empty states then explain themselves
@@ -289,6 +283,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   onDirtyChange: (dirty: boolean) => void
 }): ReactNode {
   const [layer, setLayer] = useState<SideLayer>('unstaged')
+  const [commitView, setCommitView] = useState<string | null>(null)
   const [inline, setInline] = useState(preferInline)
   const [editorSelection, setEditorSelection] = useState<EditorSelection | null>(null)
   const editorController = useRef<CodeEditorController | null>(null)
@@ -325,80 +320,34 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
     setBlockSelection({ key: rowWindowKey, block })
   }
 
-  const [sides, setSides] = useState<FileSides | null>(null)
-  // Set when the RPC itself failed — most plausibly a host half older than
-  // this client (the two halves reload on different cycles). The unified view
-  // still renders, so an old host costs the new pane, not the diff.
-  const [failed, setFailed] = useState(false)
-  // The block under the pointer, or null over context rows and gutters. Hover
-  // names the BLOCK, not the cell: the outline and the buttons belong to a
-  // whole run of rows, and a per-cell affordance would scatter them.
+  const { id, sessionRef, sides, preview, patchPending, failed, edit, setEdit, refetch } = useSideRead({
+    scopeKey, statsPath, path, layer, gen, fetchSides, onNeedFallback, previewOnly, previewCache,
+  })
+  // Hover outlines the whole changed block. Context rows clear it.
   const [hotBlock, setHotBlock] = useState<number | null>(null)
   // The block whose stage/unstage call is in flight, disabling its buttons.
   const [pendingBlock, setPendingBlock] = useState<number | null>(null)
-  // The editable right column's state and its one save path. `saving` disables
-  // the controls for the call's duration; `saveFailed` carries a non-stale
-  // failure's sentence (the stale case is `edit.conflict`'s banner instead).
-  const [edit, setEdit] = useState<EditState>(DISARMED)
+  // Stale writes use edit.conflict. Other save errors go to saveFailed.
   const [saving, setSaving] = useState(false)
   const [saveFailed, setSaveFailed] = useState<{ title: string; detail: string } | null>(null)
   // The layer a dirty-buffer tab switch is waiting on the reader to confirm.
   const [pendingLayer, setPendingLayer] = useState<SideLayer | null>(null)
-  // Internal fetch generation: a stale save or the banner's reload refetch
-  // without waiting for the drawer's next refresh.
-  const [refetch, setRefetch] = useState(0)
-  // Which edit session the fetched payload belongs to, and what a landing
-  // payload may do with the buffer. The ref is read inside the fetch callback
-  // (which closes over a render that may be several states old by the time the
-  // answer arrives), and the adopt mode is consumed once by the next run.
-  const idRef = useRef('')
-  const adoptRef = useRef<'auto' | 'reload'>('auto')
-  const editRef = useRef(edit)
-  editRef.current = edit
-
-  // Each layer has its own Git diff. A filesystem notification advances gen
-  // even when the file is still listed with the same line counts.
-  //
-  // Only a NEW file/layer/scope may blank the pane and disarm the editor; a
-  // refetch of the same identity keeps the current payload on screen until the
-  // answer lands, because blanking it would unmount the editor mid-keystroke.
   useEffect(() => {
-    const id = `${scopeKey}\x1f${path}\x1f${layer}`
-    const identityChanged = idRef.current !== id
-    if (identityChanged) idRef.current = id
-    const adopt = identityChanged ? 'reset' : adoptRef.current
-    adoptRef.current = 'auto'
-    const ctrl = new AbortController()
-    let alive = true
-    if (identityChanged) {
-      setSides(null)
-      setSaveFailed(null)
-      setPendingLayer(null)
-    }
-    if (identityChanged || !editRef.current.armed) setFailed(false)
-    fetchSides(statsPath, path, layer, ctrl.signal)
-      .then(value => {
-        if (!alive) return
-        // While armed, a failed background refetch keeps the pane as it is:
-        // dropping the editor over a transient RPC failure would cost the
-        // buffer's DOM (focus, IME composition) for no reader benefit.
-        if (value === null) {
-          if (!editRef.current.armed) setFailed(true)
-          return
-        }
-        setSides(value)
-        setEdit(prev => adopt === 'reset' ? resetSides(prev, value)
-          : adopt === 'reload' ? reloadSides(prev, value)
-          : applySides(prev, value))
-      })
-      .catch(() => { if (alive && !editRef.current.armed) setFailed(true) })
-    return () => { alive = false; ctrl.abort() }
-  }, [fetchSides, statsPath, path, layer, scopeKey, gen, refetch])
+    setSaving(false)
+    setSaveFailed(null)
+    setPendingLayer(null)
+  }, [id, previewOnly])
 
   const lang = shikiLangOf(path)
   const shikiTheme = shikiThemeOf(palette)
   const grammarGen = useSyncExternalStore(subscribeGrammarLoaded, grammarLoadCount)
-  const patch = useMemo(() => parsePatch(sides?.diff ?? ''), [sides?.diff])
+  const dirty = !preview && isDirty(edit)
+  const fileKey = JSON.stringify([statsPath, scopeKey, path])
+  const showCommits = commitView === fileKey
+  const moduleFiles = !preview && sides?.submodule && !dirty ? renderSubmodule : undefined
+  const browse = moduleFiles && !showCommits
+  const diff = browse ? '' : sides?.diff ?? ''
+  const patch = useMemo(() => parsePatch(diff), [diff])
   const rows = useMemo(() => patch === null ? [] : alignRows(patch), [patch])
   /**
    * How many separate places this file changed — the count the nav walks.
@@ -420,7 +369,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   // clip overflow on both axes, so a file whose first row changed must reserve
   // that space INSIDE each column. This depends on row shape, not hover, so the
   // pointer cannot trigger a layout jump.
-  const blockBarClearance = needsFirstBlockClearance(rows) ? BLOCK_BAR_CLEARANCE : 0
+  const blockBarClearance = !sides?.submodule && needsFirstBlockClearance(rows) ? BLOCK_BAR_CLEARANCE : 0
   const navOffset = DIFF_GRID_PAD_TOP + blockBarClearance
   const alignedBlockTops = useMemo(
     () => blockTopsFromRows(rows.map(row => row.block), DIFF_ROW_H, navOffset),
@@ -442,7 +391,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   // Only the rows the reader can see reach the DOM, and only they are re-lexed
   // line by line. Declared here because both the render and the highlighting
   // below are bounded by it.
-  const rowWindowKey = `${scopeKey}\x1f${path}\x1f${layer}\x1f${sides?.diffSha ?? ''}`
+  const rowWindowKey = `${fileKey}\x1f${layer}\x1f${browse ? 'files' : sides?.diffSha ?? ''}`
   const alignedGridRef = useRef<HTMLDivElement>(null)
   const denseGridRef = useRef<HTMLDivElement>(null)
   // The two columns themselves, for the rails that scroll them — see
@@ -491,18 +440,17 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   // and searches the buffer alone — seated over that column by SideFindSeat.
   const placeRow = useRef<((index: number) => number) | undefined>(undefined)
   placeRow.current = wrap ? flow.rowTop : undefined
-  const find = useDiffFind(useCallback((query: string) => findInSides(leftLines, rightLines, query), [leftLines, rightLines]), scrollRef, win.start, placeRow)
+  const find = useDiffFind(useCallback((query: string, options: FindOptions) => findInSides(leftLines, rightLines, query, undefined, options), [leftLines, rightLines]), scrollRef, win.start, placeRow)
 
   /** The editor half of the pane, present only on the unstaged layer. */
-  const editable = layer === 'unstaged' && edit.armed
-  const dirty = isDirty(edit)
+  const editable = !preview && layer === 'unstaged' && edit.armed
   const ending = useMemo(() => sides === null ? null : lineEndingOf(sides.targetText), [sides])
   const refusal = sides === null ? null : armRefusal(sides, ending)
-  const armable = sides !== null && refusal === null
+  const armable = !preview && sides !== null && !sides.binary && !sides.tooLarge && refusal === null
   const usesEditBuffer = editable || inline && layer === 'unstaged' && armable
   useEffect(() => {
-    if (inline && layer === 'unstaged' && sides && !edit.armed && editableSides(sides)) setEdit(prev => armEdit(prev, sides))
-  }, [inline, layer, sides, edit.armed])
+    if (armable && inline && layer === 'unstaged' && sides && !edit.armed) setEdit(prev => armEdit(prev, sides))
+  }, [armable, inline, layer, sides, edit.armed, setEdit])
   // The drawer guards every gesture that would drop the buffer — selecting
   // another file, closing, switching the main tab — so it needs the flag as
   // it changes, not at click time from a stale render. Reported on the FLAG
@@ -568,7 +516,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
 
   /** Arm the editor from the working-tree payload on screen. */
   const arm = (block?: number): void => {
-    if (sides === null || layer !== 'unstaged' || !editableSides(sides)) return
+    if (preview || sides === null || layer !== 'unstaged' || !editableSides(sides)) return
     const viewport = scrollRef.current === null ? 0 : anchorFor(scrollRef.current.scrollTop)
     setBlockSelection({ key: rowWindowKey, block: block ?? blockNearestTo(alignedBlockTops, viewport)?.block ?? 0 })
     setEdit(prev => armEdit(prev, sides))
@@ -589,36 +537,40 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
    * a failed save with a sentence.
    */
   const runSave = async (expectedSha: string, lineEnding = edit.lineEnding): Promise<void> => {
-    if (sides === null || !dirty || saving || refusal !== null) return
+    if (!armable || !dirty || saving) return
     const savedText = edit.buffer
     // The edit session this save belongs to. A slow RPC can outlive a file or
     // layer switch, and applying THIS save's outcome to the NEXT file's edit
     // state would re-base that buffer onto text it never held — so every
     // pane-local effect below is gated on the session still being current.
-    // The tree refresh on success is not: the file on disk did move.
-    const session = idRef.current
+    // A module's save must never refresh a different checkout's preview.
+    const session = sessionRef.current
+    if (!session) return
     setSaving(true)
     try {
       const result = await writeChecked(statsPath, path, withLineEnding(savedText, lineEnding), expectedSha, new AbortController().signal)
-      const stillHere = idRef.current === session
+      const stillHere = sessionRef.current === session
       if (result === null) {
         if (stillHere) setSaveFailed({ title: t('saveUnavailable'), detail: '' })
       } else if (result.ok) {
         if (stillHere) {
+          // onSaved refreshes the patch. An older read must not replace
+          // the just-saved buffer in the meantime.
+          session.read.abort()
           setSaveFailed(null)
           setEdit(prev => applySaveOk(prev, savedText, result.sha ?? '', lineEnding))
         }
-        onSaved()
+        if (stillHere || !previewCache) onSaved()
       } else if (result.failure === 'stale') {
         if (stillHere) {
           setEdit(prev => markConflict(prev))
-          setRefetch(n => n + 1)
+          refetch()
         }
       } else {
         if (stillHere) setSaveFailed({ title: t('saveFailed'), detail: (result.error ?? '').trim() })
       }
     } finally {
-      setSaving(false)
+      if (sessionRef.current === session) setSaving(false)
     }
   }
 
@@ -628,14 +580,13 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
    * what the host checks the overwrite against); until then the button waits,
    * because re-sending the refused sha would just refuse again.
    */
-  const canOverwrite = dirty && edit.conflict && sides !== null && refusal === null && sides.targetSha !== edit.baseSha
+  const canOverwrite = dirty && edit.conflict && armable && sides.targetSha !== edit.baseSha
   const overwrite = (): Promise<void> => sides === null ? Promise.resolve()
     : runSave(sides.targetSha, ending === 'LF' || ending === 'CRLF' ? ending : edit.lineEnding)
   /** Reload: the reader chose the file over the buffer; drop the edits. */
   const reload = (): void => {
     setSaveFailed(null)
-    adoptRef.current = 'reload'
-    setRefetch(n => n + 1)
+    refetch(true)
   }
   /** Revert the buffer to its basis, in place; the conflict flag stands. */
   const revert = (): void => {
@@ -648,7 +599,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
    * edits the click asks first, and only the dialog's answer switches.
    */
   const switchLayer = (next: SideLayer): void => {
-    if (next === layer) return
+    if (previewOnly || next === layer) return
     if (dirty) {
       setPendingLayer(next)
       return
@@ -678,12 +629,6 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
     if (!editable) find.onPaneKeyDown(event)
   }
 
-  /**
-   * One bubbling hover listener turns the cell under the pointer into its
-   * block id: every changed row's code cells carry `data-block`, so `closest`
-   * reads the block off whatever the pointer is over — no handler per cell,
-   * and a pointer over context or a gutter simply clears the hot block.
-   */
   /**
    * The divider: a ratio, not a pixel width, so the columns keep their
    * proportion when the drawer itself is resized.
@@ -722,7 +667,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
    * drawer's op lock refuses any other block click meanwhile.
    */
   const runBlock = async (mode: BlockMode, block: number): Promise<void> => {
-    if (sides === null) return
+    if (patchPending || sides === null) return
     const ask: BlockAsk = {
       path, layer, diffSha: sides.diffSha,
       lines: blockLines(rows, block),
@@ -744,7 +689,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   /** Unstage the complete staged layer with the same stale-sha checked patch
    * path as a hunk action. The scan happens only on this explicit click. */
   const runAllBlocks = async (mode: 'unstage'): Promise<void> => {
-    if (sides === null) return
+    if (patchPending || sides === null) return
     const ask: BlockAsk = {
       path, layer, diffSha: sides.diffSha,
       lines: allBlockLines(rows),
@@ -761,18 +706,18 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
 
   /** The pane the drawer had before this view existed, notice included. */
   const placeholder = (message: string): ReactNode => <>
-    {fileHeader ? <EditorToolbar file={fileHeader} className={css.sideTabs}><EditorMenu t={t} file={{ path }} /></EditorToolbar> : null}
+    {fileHeader ? <EditorToolbar file={fileHeader} className={css.sideTabs}>{!previewOnly && <EditorMenu t={t} file={{ path }} />}</EditorToolbar> : null}
     <div className={css.empty}>{message}</div>
   </>
   const unifiedFallback = (): ReactNode => fallbackSegment.length > 0
     ? <DiffView segment={fallbackSegment} path={path} palette={palette} t={t} wrap={wrap} fileHeader={fileHeader} />
     : placeholder(fallbackLoading ? t('loadingDiff') : phantomListed ? t('phantomNotice') : t('noTextDiff'))
 
-  if (idRef.current !== `${scopeKey}\x1f${path}\x1f${layer}`) return placeholder(t('loadingDiff'))
   if (failed) return unifiedFallback()
   if (sides === null) return placeholder(t('loadingDiff'))
-  if (sides.binary) return placeholder(t('binaryFile'))
-  if (sides.tooLarge) {
+  // A replacement on disk must not hide an unsaved buffer.
+  if (sides.binary && !dirty) return placeholder(t('binaryFile'))
+  if (sides.tooLarge && !dirty) {
     return (
       <>
         <div className={css.sideNotice}>{t('diffTooLarge')}</div>
@@ -780,18 +725,28 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
       </>
     )
   }
-  // The tabs are the pane's, not one layer's: an empty diff here (a fully
-  // staged file's unstaged side, a file with nothing staged) is one click from
-  // the other layer, and the Edit button still arms — the working tree is the
-  // edit target even when every change in it is already staged. So the
-  // no-change treatment below is a state of the BODY (`sideBodyState`), never
-  // an early return for the pane: returning here is what used to blank the
-  // tabs for exactly these files.
+  // Keep both layer tabs reachable even when the active diff is empty.
+  const tab = (label: string, active: boolean, onClick: () => void) => (
+    <button type="button" aria-pressed={active} className={active ? css.sideTab + ' ' + css.sideTabActive : css.sideTab}
+      onClick={onClick}>{label}</button>
+  )
+  const tabs = <>
+    <span className={css.editorLayers}>
+      {tab(t('tabUnstaged'), layer === 'unstaged', () => switchLayer('unstaged'))}
+      {tab(t('tabStaged'), layer === 'staged', () => switchLayer('staged'))}
+    </span>
+    {moduleFiles ? <span className={css.editorLayers}>
+      {tab(t('submoduleFiles'), !showCommits, () => setCommitView(null))}
+      {tab(t('submoduleCommits'), showCommits, () => setCommitView(fileKey))}
+    </span> : null}
+  </>
+  if (browse) return <div className={css.sidePane}>
+    <EditorToolbar file={fileHeader} className={css.sideTabs}>{tabs}</EditorToolbar>
+    {moduleFiles(sides, layer)}
+  </div>
   const bodyState = sideBodyState(rows, editable || inline)
   const finding = find.open && bodyState.kind !== 'editor' && find.query.trim().length > 0
-  // The fixed toolbar exists for both layers: unstaged offers Stage/Revert,
-  // staged offers Unstage. Edit changes geometry and disabled state, not the
-  // existence of the escape route.
+  // Gitlinks have no text hunks. Whole-path staging stays in the tree.
   const changes = bodyState.kind === 'empty' ? 0 : totalBlocks
   const selectedBlock = blockSelection.key === rowWindowKey ? blockSelection.block : 0
   const currentBlock = currentActionBlock(totalBlocks, bodyState.kind !== 'empty', selectedBlock)
@@ -802,7 +757,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   const hotFirstLeft = hotBlock === null ? -1 : leftRows.findIndex(entry => entry.row.block === hotBlock)
   // Dirty buffer, disabled block actions: a patch computed from the loaded
   // diff would land on top of edits the patch knows nothing about.
-  const barDisabled = blockActionsDisabled(dirty, pendingBlock)
+  const barDisabled = patchPending || blockActionsDisabled(dirty, pendingBlock)
   const blockButtons = (block: number): ReactNode => layer === 'staged' ? (
     <IconActionButton icon="unstage" label={t('blockUnstage')}
       className={css.blockBtn}
@@ -826,7 +781,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
       />
     </>
   )
-  const blockBar = (block: number): ReactNode => (
+  const blockBar = (block: number): ReactNode => preview || sides.submodule ? null : (
     <span className={css.blockBar} style={{ top: -BLOCK_BAR_CLEARANCE }}>
       {blockButtons(block)}
     </span>
@@ -857,19 +812,15 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
        clicking diff text, which is not focusable, otherwise leaves focus on
        the document body and the key never arrives. A negative index keeps the
        pane out of the tab order while letting a click land focus here. */
-    <div className={css.sidePane} data-inline={inline ? '' : undefined} tabIndex={-1} onKeyDown={onPaneKeyDown}>
+    <div className={css.sidePane} data-inline={inline ? '' : undefined}
+      data-saved-patch={inline && savedDiff && !dirty ? '' : undefined} tabIndex={-1} onKeyDown={onPaneKeyDown}>
       <EditorToolbar file={fileHeader} className={css.sideTabs}>
-        <span className={css.editorLayers}>
-          <button type="button" aria-pressed={layer === 'unstaged'} className={layer === 'unstaged' ? css.sideTab + ' ' + css.sideTabActive : css.sideTab}
-            onClick={() => switchLayer('unstaged')}>{t('tabUnstaged')}</button>
-          <button type="button" aria-pressed={layer === 'staged'} className={layer === 'staged' ? css.sideTab + ' ' + css.sideTabActive : css.sideTab}
-            onClick={() => switchLayer('staged')}>{t('tabStaged')}</button>
-        </span>
+        {tabs}
         <ChangeNavigation t={t} current={currentBlock} total={changes} onWalk={goToChange} />
-        {quote ? <AddExcerptButton file={{ path }} {...quote} /> : null}
-        <EditorMenu t={t} file={fileHeader ? { path } : undefined}>
+        {!patchPending && quote ? <AddExcerptButton file={{ path }} {...quote} /> : null}
+        {!preview && <EditorMenu t={t} file={fileHeader ? { path } : undefined}>
         <IconActionButton icon="search" label={t('findInDiff')} hint={t('findHint')} onClick={bodyState.kind === 'editor' ? () => editorController.current?.find() : find.show} />
-        {currentBlock !== null ? (
+        {!sides.submodule && (currentBlock !== null ? (
           <span className={css.sideCurrentBlockActions}>
             {layer !== 'staged' || totalBlocks > 1 ? blockButtons(currentBlock) : null}
             {layer === 'staged' ? (
@@ -880,15 +831,15 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
               />
             ) : null}
           </span>
-        ) : null}
+        ) : null)}
         {/* Save is explicit. Revert drops the buffer back onto its basis. */}
-        {layer === 'unstaged' ? (
+        {layer === 'unstaged' && !sides.submodule ? (
           <span className={`${css.sideActions}${currentBlock !== null ? ` ${css.sideActionsAdjacent}` : ''}`}>
             {edit.armed ? (
               <>
                 <IconActionButton icon="save" label={t('fileSave')}
                   className={`${css.blockBtn}${dirty ? ` ${css.sideSaveReady}` : ''}`}
-                  disabled={!dirty || saving || refusal !== null}
+                  disabled={!dirty || saving || !armable}
                   onClick={() => { void runSave(edit.baseSha) }}
                 />
                 <IconActionButton icon="revert" label={t('fileRevert')}
@@ -904,10 +855,12 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
         ) : null}
         <IconActionButton icon={inline ? 'columns' : 'inline'} label={t(inline ? 'splitDiff' : 'inlineDiff')}
           onClick={() => setInline(value => !value)} />
-        </EditorMenu>
+        </EditorMenu>}
       </EditorToolbar>
       {dirty ? <div className={css.sideNotice}>{t('editingNotice')}</div> : null}
-      {(endingNotice || newlineNotice || layer === 'unstaged' && refusal !== null) ? <div className={`${css.sideNotice} ${css.sideReadOnly}`} title={layer === 'unstaged' ? readOnlyNotice : undefined}>
+      {sides.submodule ? (
+        <div className={css.sideNotice}>{t('submoduleReadOnly')}</div>
+      ) : (endingNotice || newlineNotice || layer === 'unstaged' && refusal !== null) ? <div className={`${css.sideNotice} ${css.sideReadOnly}`} title={layer === 'unstaged' ? readOnlyNotice : undefined}>
         <span>{[endingNotice, newlineNotice && t(newlineNotice), layer === 'unstaged' && refusal !== null
           ? t(refusal === 'encoding' ? 'encodingReadOnlyShort' : 'readOnlyShort') : null].filter(Boolean).join(' · ')}</span>
         {layer === 'unstaged' && refusal !== null ? <span className={css.sideReadOnlyHint}>{t('readOnlyDetails')}</span> : null}
@@ -926,7 +879,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
           </span>
         </div>
       ) : null}
-      {saveFailed !== null ? (
+      {!preview && saveFailed !== null ? (
         <div className={css.sideBanner} role="alert">
           <span className={css.sideBannerTitle}>{saveFailed.title}</span>
           {saveFailed.detail.length > 0 ? <span>{saveFailed.detail}</span> : null}
@@ -956,7 +909,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
         data-inline={inline ? '' : undefined}
         onContextMenu={event => {
           const excerpt = quoteSelection.read()
-          if (!inline && excerpt) excerptMenu({ path }, { ...excerpt, layer, diffSha: sides.diffSha }, event)
+          if (!patchPending && !inline && excerpt) excerptMenu({ path }, { ...excerpt, layer, diffSha: sides.diffSha }, event)
         }}
         onMouseUp={quoteSelection.update}
         onKeyUp={quoteSelection.update}
@@ -1008,7 +961,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
                     row={row} side="left" index={i} rows={rows}
                     current={row.block >= 0 && row.block === currentBlock}
                     tokens={leftSyntax?.[i]}
-                    hits={finding && row.left !== null ? rowHitRanges(row.left.text, find.query) : NO_RANGES}
+                    hits={finding && row.left !== null ? rowHitRanges(row.left.text, find.query, find.options) : NO_RANGES}
                     currentCol={currentColIn(find.currentHit, i, 'left')}
                     mark={wrap ? rowMark('a', i) : undefined}
                     minHeight={wrap ? flow.rowHeight(i) : undefined}
@@ -1032,18 +985,18 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
           style={{ paddingTop: inline ? 0 : blockBarClearance }}
         >
           {bodyState.kind === 'editor' ? (
-            <CodeEditor
-              reference={{ file: { path }, source: { layer, diffSha: sides?.diffSha, blob: edit.baseSha, unsaved: dirty } }}
+            <CodeEditor key={id}
+              reference={patchPending ? undefined : { file: { path }, source: { layer, diffSha: sides?.diffSha, blob: edit.baseSha, unsaved: dirty } }}
               value={usesEditBuffer ? edit.buffer : sides.targetText}
               lineEnding={usesEditBuffer ? edit.lineEnding : undefined}
               original={indexText}
               savedDiff={savedDiff}
-              onChange={next => { setEdit(prev => ({ ...prev, buffer: next })) }}
+              onChange={next => { if (editable) setEdit(prev => ({ ...prev, buffer: next })) }}
               paint={editPaint}
               paintDeleted={deletedPaint}
               inlineDiff={inline}
               autoFocus={!inline}
-              readOnly={!editable}
+              readOnly={!editable || sides.submodule}
               unchangedLabel={count => t('unchangedLines', { count })}
               oldLinesLabel={(from, to) => t('oldLineRange', { from, to })}
               controller={editorController}
@@ -1070,7 +1023,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
                     row={row} side="right" index={i} rows={rows}
                     current={row.block >= 0 && row.block === currentBlock}
                     tokens={rightSyntax?.[i]}
-                    hits={finding && row.right !== null ? rowHitRanges(row.right.text, find.query) : NO_RANGES}
+                    hits={finding && row.right !== null ? rowHitRanges(row.right.text, find.query, find.options) : NO_RANGES}
                     currentCol={currentColIn(find.currentHit, i, 'right')}
                     mark={wrap ? rowMark('a', i) : undefined}
                     minHeight={wrap ? flow.rowHeight(i) : undefined}
@@ -1089,7 +1042,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
       </>
       )}
       </div>
-      {pendingLayer !== null ? (
+      {!preview && pendingLayer !== null ? (
         <LeaveEditsConfirm t={t} path={path} onCancel={() => { setPendingLayer(null) }} onConfirm={confirmLeave} />
       ) : null}
     </div>

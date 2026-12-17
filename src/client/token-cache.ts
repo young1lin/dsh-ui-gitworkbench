@@ -90,14 +90,10 @@ export type ChunkTokenizer = (
 interface Chunk {
   readonly runs: HighlightRun[][]
   readonly state: unknown
-  /** First and last line of the chunk when it was tokenized. A key names a
-   *  document, and a caller that reuses a key for changed text would otherwise
-   *  be served the old file's colours. */
-  readonly stamp: string
-}
-
-function stampOf(lines: readonly string[], from: number, to: number): string {
-  return `${to - from}\0${lines[from] ?? ''}\0${lines[to - 1] ?? ''}`
+  readonly version: string
+  /** The first chunk has no incoming grammar state. An identical prefix can
+   * reuse its colours across reopens without retaining the entire document. */
+  readonly prefix?: readonly string[]
 }
 
 /**
@@ -164,12 +160,9 @@ export class ChunkedTokens {
   /**
    * Runs for `lines[from, to)`, tokenizing only what is not already held.
    *
-   * @param key - identity of the document these lines are. Must change when
-   *              the text does: two different files under one key would share
-   *              each other's colours. The chunk stamp catches the common case,
-   *              not every case.
-   * @param lines - the WHOLE document's lines. Only the requested range is
-   *                tokenized; the rest is read for stamps and lead-in.
+   * @param key - stable file, grammar and theme identity.
+   * @param lines - immutable document snapshot. A new array starts a new
+   *                version, including when the line count stays the same.
    * @param from - first line wanted.
    * @param to - one past the last line wanted.
    * @param tokenize - the engine binding; see {@link ChunkTokenizer}.
@@ -212,22 +205,24 @@ export class ChunkedTokens {
     const start = index * CHUNK_LINES
     const stop = Math.min(start + CHUNK_LINES, lines.length)
     const id = `${key}\0${index}`
-    const stamp = stampOf(lines, start, stop)
+    const version = docKey(lines)
     const known = this.held.get(id)
     if (known !== undefined) {
-      if (known.stamp === stamp) {
+      if (known.version === version ||
+          (known.prefix?.length === stop && known.prefix.every((line, i) => line === lines[i]))) {
         // Re-insert: this chunk is now the most recently used one.
         this.held.delete(id)
-        this.held.set(id, known)
+        this.held.set(id, known.version === version ? known : { ...known, version })
         return known
       }
       this.held.delete(id)
       this.lines -= known.runs.length
     }
 
-    // Continue from the chunk before, when it is still held — the state is
-    // exact, and reading a lead-in would only re-derive what we already know.
-    const before = this.held.get(`${key}\0${index - 1}`)
+    // An edit above the viewport can open a comment or a multiline string.
+    // Continue only from a state known to belong to this snapshot.
+    const previous = this.held.get(`${key}\0${index - 1}`)
+    const before = previous?.version === version ? previous : undefined
     const lead = before !== undefined ? start : Math.max(0, start - LEAD_IN_LINES)
     const got = tokenize(lines.slice(lead, stop).join('\n'), before?.state)
     if (got === undefined) return undefined
@@ -237,7 +232,7 @@ export class ChunkedTokens {
     // would index into: pad with the plain text, which is what they render for
     // an undefined run anyway.
     while (runs.length < stop - start) runs.push([{ text: lines[start + runs.length] ?? '', color: undefined }])
-    const fresh: Chunk = { runs, state: got.state, stamp }
+    const fresh: Chunk = { runs, state: got.state, version, ...(start === 0 ? { prefix: lines.slice(0, stop) } : {}) }
     this.held.set(id, fresh)
     this.lines += runs.length
     this.evict()

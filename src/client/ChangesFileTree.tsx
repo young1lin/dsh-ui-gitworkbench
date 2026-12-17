@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import { filterFiles } from './file-filter.ts'
 import { PathDirGlyph, PathFileGlyph } from './glyphs.tsx'
@@ -62,14 +62,14 @@ function RollbackGlyph(): ReactNode {
 /* ---------- file tree ---------- */
 
 /** Horizontal step per nesting level. */
-const TREE_INDENT = 14
+export const TREE_INDENT = 14
 /** The gutter every row starts at. Equals `--gs-gutter-pane`, so depth-0 ticks
  *  line up with the toolbar's own content — and everything interactive stays
  *  clear of the 10px resizer the drawer paints over its left edge. */
-const TREE_BASE_INDENT = 12
+export const TREE_BASE_INDENT = 12
 /** Chevron width plus its gap. A file row adds this so its status badge starts at
  *  the directory NAME's column rather than under the directory's chevron. */
-const TREE_LEAF_OFFSET = 16
+export const TREE_LEAF_OFFSET = 16
 /** Where a level's indent guide sits: inside the chevron, so it points at the
  *  rows it groups. */
 const TREE_RAIL_OFFSET = 12
@@ -79,11 +79,14 @@ const TREE_CHECK_W = 22
 /** Custom property the stylesheet reads to place one level's indent guide. */
 const RAIL_VAR = '--gs-rail'
 
-interface DirNode {
+/** Inner repositories expose paths and statuses without per-file numstat. */
+type PathItem = Pick<GitFile, 'path'> & Partial<Pick<GitFile, 'addedLines' | 'deletedLines' | 'staged' | 'unstaged'>>
+
+export interface DirNode<F extends PathItem = GitFile> {
   readonly name: string
   readonly path: string
-  readonly dirs: Map<string, DirNode>
-  readonly files: GitFile[]
+  readonly dirs: Map<string, DirNode<F>>
+  readonly files: F[]
   fileCount: number
   added: number
   deleted: number
@@ -91,8 +94,8 @@ interface DirNode {
   check: CheckState
 }
 
-function buildTree(files: readonly GitFile[]): DirNode {
-  const root: DirNode = { name: '', path: '', dirs: new Map(), files: [], fileCount: 0, added: 0, deleted: 0, check: 'off' }
+function buildTree<F extends PathItem>(files: readonly F[]): DirNode<F> {
+  const root: DirNode<F> = { name: '', path: '', dirs: new Map(), files: [], fileCount: 0, added: 0, deleted: 0, check: 'off' }
   for (const file of files) {
     let node = root
     const parts = file.path.split('/')
@@ -107,10 +110,10 @@ function buildTree(files: readonly GitFile[]): DirNode {
     }
     node.files.push(file)
   }
-  const aggregate = (node: DirNode): void => {
+  const aggregate = (node: DirNode<F>): void => {
     node.fileCount = node.files.length
-    node.added = node.files.reduce((sum, f) => sum + f.addedLines, 0)
-    node.deleted = node.files.reduce((sum, f) => sum + f.deletedLines, 0)
+    node.added = node.files.reduce((sum, f) => sum + (f.addedLines ?? 0), 0)
+    node.deleted = node.files.reduce((sum, f) => sum + (f.deletedLines ?? 0), 0)
     const ticks: CheckState[] = node.files.map(fileCheckState)
     for (const child of node.dirs.values()) {
       aggregate(child)
@@ -139,12 +142,12 @@ function buildTree(files: readonly GitFile[]): DirNode {
  * @param node - directory whose descendants are compacted.
  * @returns the node with compacted children.
  */
-function compactChains(node: DirNode): DirNode {
-  const dirs = new Map<string, DirNode>()
+function compactChains<F extends PathItem>(node: DirNode<F>): DirNode<F> {
+  const dirs = new Map<string, DirNode<F>>()
   for (const child of node.dirs.values()) {
     let merged = compactChains(child)
     while (merged.files.length === 0 && merged.dirs.size === 1) {
-      const only = merged.dirs.values().next().value as DirNode
+      const only = merged.dirs.values().next().value!
       merged = { ...only, name: `${merged.name}/${only.name}` }
     }
     dirs.set(merged.name, merged)
@@ -152,7 +155,7 @@ function compactChains(node: DirNode): DirNode {
   return { ...node, dirs }
 }
 
-interface FileTreeProps {
+interface TreeProps<F extends PathItem> {
   t: Translate
   /** Whether the view has nothing to show yet — already resolved by the caller
    *  via {@link showsPending}, NOT the raw in-flight flag. This pane used to
@@ -167,9 +170,8 @@ interface FileTreeProps {
   /** What the list holds, prepended to the count — the working-tree view says
    *  which worktree it is reading; commit views are already named by history. */
   lead?: string
-  files: readonly GitFile[]
+  files: readonly F[]
   active: string | null
-  onSelect: (path: string) => void
   /** Undefined until the user interacts: then it shows defaults. Lifted to the
    *  panel so background polls (new `files` identity) and drawer close/reopen
    *  never reset the user's expansion choices. */
@@ -177,10 +179,7 @@ interface FileTreeProps {
   onCollapsedChange: (next: Set<string>) => void
   /** Add or remove files from the commit set. Undefined outside the working-tree
    *  view, where what a commit contains was decided long ago. */
-  onCheck?: (files: readonly GitFile[], state: CheckState) => void
-  /** Roll one file back to HEAD; working-tree view only. */
-  onDiscard?: (file: GitFile) => void
-  onDiscardFolder?: (folder: string) => void
+  onCheck?: (files: readonly F[], state: CheckState) => void
   /** Rendered under the tree in the working-tree view only. */
   footer?: ReactNode
   /** Names what this list is OF — the working tree, or one commit, or one
@@ -190,7 +189,17 @@ interface FileTreeProps {
   scopeKey: string
 }
 
-export function FileTree({ t, loading, error, lead, files, active, onSelect, collapsed, onCollapsedChange, onCheck, onDiscard, onDiscardFolder, footer, scopeKey }: FileTreeProps): ReactNode {
+export interface TreeRows<F extends PathItem> {
+  node: DirNode<F>
+  collapsed: ReadonlySet<string>
+  onToggle: (path: string) => void
+  query: string
+}
+
+/** Share the path model and controls while keeping repository-specific actions in the rows. */
+export function TreeFrame<F extends PathItem>({ t, loading, error, lead, files, active, collapsed, onCollapsedChange, onCheck, footer, scopeKey, renderRows }: TreeProps<F> & {
+  renderRows: (rows: TreeRows<F>) => ReactNode
+}): ReactNode {
   /**
    * The filter over this list. Local, because it describes a way of LOOKING at
    * the pane rather than anything the drawer stores: closing and reopening on
@@ -210,11 +219,14 @@ export function FileTree({ t, loading, error, lead, files, active, onSelect, col
   }, [])
   useEffect(() => { setQuery(''); setFilterOpen(false) }, [scopeKey])
 
-  const shownFiles = useMemo(() => filterFiles(files, query), [files, query])
+  // Keep the root tick synchronous with the input. Read-only trees can defer filtering.
+  const deferredQuery = useDeferredValue(query)
+  const appliedQuery = onCheck ? query : deferredQuery
+  const shownFiles = useMemo(() => filterFiles(files, appliedQuery), [files, appliedQuery])
   const filtering = shownFiles !== files
   const tree = useMemo(() => buildTree(shownFiles), [shownFiles])
   /** Default: a dir collapses when it holds more than 12 files anywhere below it. */
-  const effective = collapsed ?? defaultCollapsed(tree)
+  const effective = useMemo(() => collapsed ?? defaultCollapsed(tree), [collapsed, tree])
 
   // Reveal the active file by expanding its ancestor chain — ONLY when the
   // selection itself changes. Listening to `collapsed` here would instantly
@@ -223,7 +235,7 @@ export function FileTree({ t, loading, error, lead, files, active, onSelect, col
     if (active === null) return
     const parts = active.split('/')
     let touched = false
-    const next = new Set(collapsed ?? defaultCollapsed(tree))
+    const next = new Set(effective)
     for (let i = 1; i < parts.length; i += 1) {
       const dir = parts.slice(0, i).join('/')
       if (next.delete(dir)) touched = true
@@ -237,29 +249,11 @@ export function FileTree({ t, loading, error, lead, files, active, onSelect, col
   }
 
   const toggleOne = useCallback((path: string): void => {
-    const next = new Set(collapsed ?? defaultCollapsed(tree))
+    const next = new Set(effective)
     if (next.has(path)) next.delete(path)
     else next.add(path)
     onCollapsedChange(next)
-  }, [collapsed, tree, onCollapsedChange])
-
-  const stageLabels = useMemo(() => ({ stage: t('stage'), unstage: t('unstage') }), [t])
-
-  // The drawer hands these three down as plain functions — their identity
-  // changes on EVERY drawer render (a commit-draft keystroke among them),
-  // which would defeat the row memo below for no semantic change: nothing
-  // about a keystroke moves a row. The ref always holds the latest handlers;
-  // the trampolines the rows see never change identity. The undefined-ness of
-  // onCheck/onDiscard still decides whether ticks and roll-backs render at
-  // all, so it is passed through as the ternary, not hidden inside.
-  const latestRowHandlers = useRef({ onSelect, onCheck, onDiscard, onDiscardFolder })
-  latestRowHandlers.current = { onSelect, onCheck, onDiscard, onDiscardFolder }
-  const selectRow = useCallback((path: string): void => { latestRowHandlers.current.onSelect(path) }, [])
-  const checkRow = useCallback((files: readonly GitFile[], state: CheckState): void => {
-    latestRowHandlers.current.onCheck?.(files, state)
-  }, [])
-  const discardRow = useCallback((file: GitFile): void => { latestRowHandlers.current.onDiscard?.(file) }, [])
-  const discardFolder = useCallback((folder: string): void => { latestRowHandlers.current.onDiscardFolder?.(folder) }, [])
+  }, [effective, onCollapsedChange])
 
   return (
     <div className={css.treeWrap}>
@@ -361,29 +355,46 @@ export function FileTree({ t, loading, error, lead, files, active, onSelect, col
         <div className={css.treeEmpty} data-gs-part="tree-loading">{t('loading')}</div>
       ) : filtering && shownFiles.length === 0 ? (
         <div className={css.treeEmpty} data-gs-part="tree-no-match">{t('filterNoMatch')}</div>
-      ) : (
-        <ul className={css.tree}>
-          {/* A filtered tree ignores the fold state entirely: the reader asked
-              for these files, and leaving them behind a directory they
-              collapsed twenty minutes ago reads as "no matches". */}
-          <TreeChildren
-            node={tree} depth={0} active={active} collapsed={filtering ? EMPTY_COLLAPSED : effective}
-            onToggle={toggleOne} onSelect={selectRow}
-            onCheck={onCheck !== undefined ? checkRow : undefined}
-            onDiscard={onDiscard !== undefined ? discardRow : undefined}
-            onDiscardFolder={onDiscardFolder !== undefined ? discardFolder : undefined}
-            stageLabels={stageLabels} discardLabel={t('discardAction')} discardFolderLabel={t('discardFolderAction')}
-          />
-        </ul>
-      )}
+      ) : renderRows({ node: tree, collapsed: filtering ? EMPTY_COLLAPSED : effective, onToggle: toggleOne, query: appliedQuery })}
       {footer}
     </div>
   )
 }
 
-function defaultCollapsed(root: DirNode): Set<string> {
+interface FileTreeProps extends TreeProps<GitFile> {
+  onSelect: (path: string) => void
+  onDiscard?: (file: GitFile) => void
+  onDiscardFolder?: (folder: string) => void
+}
+
+export function FileTree({ onSelect, onDiscard, onDiscardFolder, ...props }: FileTreeProps): ReactNode {
+  const { t, active, onCheck } = props
+  const stageLabels = useMemo(() => ({ stage: t('stage'), unstage: t('unstage') }), [t])
+  // Keep handler identities stable so typing in the commit box skips all memoized rows.
+  const latestRowHandlers = useRef({ onSelect, onCheck, onDiscard, onDiscardFolder })
+  latestRowHandlers.current = { onSelect, onCheck, onDiscard, onDiscardFolder }
+  const selectRow = useCallback((path: string): void => { latestRowHandlers.current.onSelect(path) }, [])
+  const checkRow = useCallback((files: readonly GitFile[], state: CheckState): void => {
+    latestRowHandlers.current.onCheck?.(files, state)
+  }, [])
+  const discardRow = useCallback((file: GitFile): void => { latestRowHandlers.current.onDiscard?.(file) }, [])
+  const discardFolder = useCallback((folder: string): void => { latestRowHandlers.current.onDiscardFolder?.(folder) }, [])
+  return <TreeFrame {...props} renderRows={({ node, collapsed, onToggle }) => (
+    <ul className={css.tree}>
+      <TreeChildren
+        node={node} depth={0} active={active} collapsed={collapsed} onToggle={onToggle} onSelect={selectRow}
+        onCheck={onCheck !== undefined ? checkRow : undefined}
+        onDiscard={onDiscard !== undefined ? discardRow : undefined}
+        onDiscardFolder={onDiscardFolder !== undefined ? discardFolder : undefined}
+        stageLabels={stageLabels} discardLabel={t('discardAction')} discardFolderLabel={t('discardFolderAction')}
+      />
+    </ul>
+  )} />
+}
+
+function defaultCollapsed(root: DirNode<PathItem>): Set<string> {
   const out = new Set<string>()
-  const walk = (node: DirNode): void => {
+  const walk = (node: DirNode<PathItem>): void => {
     for (const child of node.dirs.values()) {
       if (child.fileCount > 12) out.add(child.path)
       walk(child)
@@ -393,9 +404,9 @@ function defaultCollapsed(root: DirNode): Set<string> {
   return out
 }
 
-function allDirs(node: DirNode): Set<string> {
+function allDirs(node: DirNode<PathItem>): Set<string> {
   const out = new Set<string>()
-  const walk = (n: DirNode): void => {
+  const walk = (n: DirNode<PathItem>): void => {
     for (const child of n.dirs.values()) { out.add(child.path); walk(child) }
   }
   walk(node)
@@ -467,6 +478,35 @@ interface TreeChildrenProps {
   discardFolderLabel?: string
 }
 
+export function sortedChildren<F extends PathItem>(node: DirNode<F>) {
+  return {
+    dirNodes: [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    fileNodes: [...node.files].sort((a, b) => basePart(a.path).localeCompare(basePart(b.path))),
+  }
+}
+
+export function DirectoryButton({ dir, active, open, indent, onToggle }: {
+  dir: DirNode<PathItem>
+  active?: string | null
+  open: boolean
+  indent: number
+  onToggle: (path: string) => void
+}): ReactNode {
+  const containsActive = active?.startsWith(`${dir.path}/`)
+  return <button type="button" title={dir.path} aria-expanded={open}
+    className={`${css.treeDir} ${containsActive ? css.treeDirActive : ''}`}
+    style={{ paddingLeft: indent }} onClick={() => onToggle(dir.path)}>
+    <span className={`${css.chevron} ${open ? css.chevronOpen : ''}`}>▸</span>
+    <PathDirGlyph />
+    <span className={css.treeDirName}>{dir.name}</span>
+    <span className={css.treeDirCount}>{dir.fileCount}</span>
+    {dir.added || dir.deleted ? <span className={css.treeDirCounts}>
+      {dir.added > 0 ? <span className={css.fileCountAdd}>+{dir.added}</span> : null}
+      {dir.deleted > 0 ? <span className={css.fileCountDel}>−{dir.deleted}</span> : null}
+    </span> : null}
+  </button>
+}
+
 /** Memoised so a drawer render that moves no row skips the whole recursion:
  *  every prop is either a value (depth, active, labels) or an identity that
  *  only changes when the list really did (tree from a memo, collapsed Set,
@@ -474,8 +514,7 @@ interface TreeChildrenProps {
  *  and the box under the tree — not hundreds of file rows. */
 const TreeChildren = memo(function TreeChildren({ node, depth, active, collapsed, onToggle, onSelect, onCheck, onDiscard, onDiscardFolder, stageLabels, discardLabel, discardFolderLabel }: TreeChildrenProps): ReactNode {
   const fileActions = useFileActions()
-  const dirNodes = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))
-  const fileNodes = [...node.files].sort((a, b) => basePart(a.path).localeCompare(basePart(b.path)))
+  const { dirNodes, fileNodes } = sortedChildren(node)
   const checkColumn = onCheck !== undefined ? TREE_CHECK_W : 0
   // With ticks, the tick carries this indent and the button starts at 0; without
   // them (history, compare) the button carries it, as it always did.
@@ -484,7 +523,6 @@ const TreeChildren = memo(function TreeChildren({ node, depth, active, collapsed
     <>
       {dirNodes.map(dir => {
         const open = !collapsed.has(dir.path)
-        const containsActive = active !== null && active.startsWith(`${dir.path}/`)
         return (
           <li key={dir.path} className={css.treeDirLi}>
             <div className={css.treeRow}>
@@ -496,22 +534,7 @@ const TreeChildren = memo(function TreeChildren({ node, depth, active, collapsed
                   onToggle={() => onCheck(filesUnder(dir), dir.check)}
                 />
               ) : null}
-              <button
-                type="button"
-                className={`${css.treeDir} ${containsActive ? css.treeDirActive : ''}`}
-                style={{ paddingLeft: onCheck !== undefined ? 0 : indent }}
-                onClick={() => onToggle(dir.path)}
-                title={dir.path}
-              >
-                <span className={`${css.chevron} ${open ? css.chevronOpen : ''}`}>▸</span>
-                <PathDirGlyph />
-                <span className={css.treeDirName}>{dir.name}</span>
-                <span className={css.treeDirCount}>{dir.fileCount}</span>
-                <span className={css.treeDirCounts}>
-                  {dir.added > 0 ? <span className={css.fileCountAdd}>+{dir.added}</span> : null}
-                  {dir.deleted > 0 ? <span className={css.fileCountDel}>−{dir.deleted}</span> : null}
-                </span>
-              </button>
+              <DirectoryButton dir={dir} active={active} open={open} indent={onCheck ? 0 : indent} onToggle={onToggle} />
               {onDiscardFolder !== undefined ? (
                 <button type="button" className={css.fileDiscard} title={discardFolderLabel}
                   aria-label={`${discardFolderLabel ?? ''} ${dir.path}`}
@@ -598,7 +621,7 @@ function statusGlyph(status: GitFileStatus): string {
   }
 }
 
-function basePart(path: string): string {
+export function basePart(path: string): string {
   const cut = path.lastIndexOf('/')
   return cut >= 0 ? path.slice(cut + 1) : path
 }

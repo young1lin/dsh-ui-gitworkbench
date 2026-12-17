@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import go from '@shikijs/langs/go'
 import perl from '@shikijs/langs/perl'
 import {
-  highlightWindow, patchGoGrammar, patchPerlGrammar, shikiLangOf, shikiThemeOf, subscribeGrammarLoaded, warmHighlighter,
+  highlightRange, highlightWindow, patchGoGrammar, patchPerlGrammar, shikiLangOf, shikiThemeOf, subscribeGrammarLoaded, warmHighlighter,
 } from '../src/client/highlight.ts'
 import type { HighlightRun } from '../src/client/highlight.ts'
 
@@ -124,6 +124,24 @@ describe('lazy grammars through the engine', () => {
   }
 
   const text = (runs: HighlightRun[] | undefined): string => (runs ?? []).map(run => run.text).join('')
+
+  it('repaints a Swagger string after only the annotation argument changes in the same Java file', async () => {
+    const theme = shikiThemeOf('dsh-dark')
+    const lines = ['class Sale {', '  /** @deprecated Use the new endpoint. */', '  @Deprecated',
+      '  @ApiOperation(LEGACY_NAME)', '  void upload() {}', '}']
+    await loaded('java', lines)
+    const key = 'buffer:repo:SaleConfigController.java'
+    const paint = (doc: string[]) => highlightRange(key, doc, 'java', theme, 3, 4)![3]!
+    expect(text(paint(lines))).toBe(lines[3])
+    for (const value of ['"阿里OSS token获取"', '"Aliyun OSS upload token (deprecated, use /v2/sale/config/upload/token)"']) {
+      const next = lines.slice()
+      next[3] = '  @ApiOperation(' + value + ')'
+      const runs = paint(next)
+      expect(text(runs)).toBe(next[3])
+      expect(runs.filter(run => run.color === 'var(--gs-shiki-token-string-expression)').map(run => run.text).join('')).toBe(value)
+      expect(runs.find(run => run.text === 'ApiOperation')?.color).toBe('var(--gs-shiki-token-keyword)')
+    }
+  })
 
   it('tokenizes Go with the patched struct-field rule', async () => {
     const lines = ['type ConsoleForwardMessage struct {', '	ID int64 `gorm:"primarykey;index:idx_pcfm_recipient_history,sort:desc,priority:2;index:id"`', '}']

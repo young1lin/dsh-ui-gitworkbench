@@ -19,8 +19,8 @@
  * asks per VISIBLE row ({@link rowHitRanges}), which is proportional to the
  * viewport.
  *
- * Literal and case-insensitive, no options. A diff is read, not edited, and
- * the question is "where does this word appear", which needs no dialect.
+ * Literal and case-insensitive by default. Counting and painting share the
+ * matcher so the highlighted words always agree with navigation.
  *
  * Pure: `tests/diff-find.test.ts` loads it directly.
  *
@@ -32,6 +32,11 @@ import type { PaintedTok } from './diff-model.ts'
 
 /** Which column of a side-by-side row a hit is in. */
 export type FindSide = 'left' | 'right'
+
+export interface FindOptions {
+  readonly caseSensitive: boolean
+  readonly wholeWord: boolean
+}
 
 /** One match: which row, and the character it starts at. `side` is set only
  *  by {@link findInSides}; a unified row has one cell. */
@@ -56,11 +61,17 @@ function escapeRegExp(literal: string): string {
   return literal.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
 }
 
-/** The matcher for a query, or null when the query is blank. Global so
- *  `exec` walks a row; case-insensitive because that is the only mode. */
-function matcherFor(query: string): RegExp | null {
+/** Like CodeMirror, reject a boundary only between two word characters.
+ *  A punctuation query such as "." still matches inside a.b. */
+function matcherFor(query: string, options?: FindOptions): RegExp | null {
   const trimmed = query.trim()
-  return trimmed.length === 0 ? null : new RegExp(escapeRegExp(trimmed), 'gi')
+  if (!trimmed) return null
+  let pattern = escapeRegExp(trimmed)
+  if (options?.wholeWord) {
+    if (/^[\p{L}\p{M}\p{N}_]/u.test(trimmed)) pattern = '(?<![\\p{L}\\p{M}\\p{N}_])' + pattern
+    if (/[\p{L}\p{M}\p{N}_]$/u.test(trimmed)) pattern += '(?![\\p{L}\\p{M}\\p{N}_])'
+  }
+  return new RegExp(pattern, options?.caseSensitive ? 'gu' : 'giu')
 }
 
 /**
@@ -70,8 +81,8 @@ function matcherFor(query: string): RegExp | null {
  * A zero-width match cannot happen (the query is a non-empty literal), so the
  * `exec` loop always advances.
  */
-export function findInTexts(texts: readonly string[], query: string, cap: number = MATCH_CAP): FindIndex {
-  const re = matcherFor(query)
+export function findInTexts(texts: readonly string[], query: string, cap: number = MATCH_CAP, options?: FindOptions): FindIndex {
+  const re = matcherFor(query, options)
   if (re === null) return EMPTY_FIND
   const hits: FindHit[] = []
   for (let row = 0; row < texts.length; row += 1) {
@@ -99,8 +110,9 @@ export function findInSides(
   right: readonly (string | null)[],
   query: string,
   cap: number = MATCH_CAP,
+  options?: FindOptions,
 ): FindIndex {
-  const re = matcherFor(query)
+  const re = matcherFor(query, options)
   if (re === null) return EMPTY_FIND
   const hits: FindHit[] = []
   const rows = Math.max(left.length, right.length)
@@ -123,8 +135,8 @@ const SIDES: readonly FindSide[] = ['left', 'right']
 
 /** The character ranges of one row's matches — asked per visible row, so the
  *  painting cost is the viewport's, not the diff's. */
-export function rowHitRanges(text: string, query: string): readonly (readonly [number, number])[] {
-  const re = matcherFor(query)
+export function rowHitRanges(text: string, query: string, options?: FindOptions): readonly (readonly [number, number])[] {
+  const re = matcherFor(query, options)
   if (re === null) return []
   const out: (readonly [number, number])[] = []
   for (let m = re.exec(text); m !== null; m = re.exec(text)) out.push([m.index, m.index + m[0].length])

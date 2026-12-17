@@ -485,7 +485,8 @@
    would refuse the keystroke. `pointer-events: none` because the bar overlays
    the gutter's first two pixels, and a click there must still reach the
    view. */
-.cmHost { position: relative; }
+/* Keep CodeMirror's sticky panels (z-index 300) below the toolbar menus. */
+.cmHost { position: relative; isolation: isolate; }
 .cmHost[data-editable]::before {
   content: '';
   position: absolute;

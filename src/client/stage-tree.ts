@@ -141,11 +141,16 @@ export function withPendingTicks<T extends StageFlags & { readonly path: string 
  * forever.
  * @param files - the files the newest payload reported.
  * @param pending - ticks clicked since the payload last confirmed one.
+ * @param snapshot - a read started after Git finished is authoritative even
+ *   when adding a dirty gitlink left the parent index unchanged. The caller
+ *   still protects queued and in-flight clicks.
  */
 export function settledTicks<T extends StageFlags & { readonly path: string }>(
   files: readonly T[],
   pending: ReadonlyMap<string, TickAction>,
+  snapshot: 'background' | 'after-write' = 'background',
 ): ReadonlyMap<string, TickAction> {
+  if (snapshot === 'after-write') return pending
   const flagsByPath = new Map(files.map(file => [file.path, file]))
   const settled = new Map<string, TickAction>()
   for (const [path, action] of pending) {
@@ -157,22 +162,16 @@ export function settledTicks<T extends StageFlags & { readonly path: string }>(
 }
 
 /**
- * The next git call the queue owes: every tick that shares the first entry's
- * action, gathered however late it arrived.
- *
- * One action per call, always — `git add` and `git restore --staged` in one
- * invocation is not a command git accepts. Batched by action rather than by
- * contiguity, so a tick that arrived between two of the same kind does not
- * split them into two spawns.
- * @param queue - clicked ticks not yet handed to git.
- * @returns the batch to run, or null when the queue is empty.
+ * Resolve each path's final intent before grouping by action. Taking all
+ * stage clicks first could otherwise leave an earlier unstage queued last.
+ * The caller consumes every queued click for the returned paths.
  */
 export function nextBatch(queue: readonly Tick[]): { action: TickAction; paths: string[] } | null {
-  const first = queue[0]
-  if (first === undefined) return null
+  const latest = new Map<string, TickAction>()
+  for (const { path, action } of queue) latest.set(path, action)
+  const action = latest.values().next().value
+  if (action === undefined) return null
   const paths: string[] = []
-  for (const tick of queue) {
-    if (tick.action === first.action) paths.push(tick.path)
-  }
-  return { action: first.action, paths }
+  for (const [path, intent] of latest) if (intent === action) paths.push(path)
+  return { action, paths }
 }
