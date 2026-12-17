@@ -29,9 +29,9 @@
 | `gitWorkbench/followChanges` | 工作树、Git 元数据和绑定文件的合并事件流，重连时重新读取当前状态。 |
 | `gitWorkbench/fileDiff` | 单文件按需 diff（tracked: `git diff HEAD --`；untracked: 宿主 readFile 合成） |
 | `gitWorkbench/fileSides` | 每层读取单条字面路径。模式 160000 的子模块返回只读提交号及 `submodule: true`，内部文件的补丁不送入单文件编辑器。 |
-| `gitWorkbench/submoduleChanges` | `SubmoduleChanges.tsx` 先读取子模块的变更文件列表，再按需读取所选文件。已暂存、历史、对比使用固定提交，未暂存从父仓库索引记录的提交比较到子仓库工作区。嵌套路径相对于顶层仓库。 |
+| `gitWorkbench/submoduleChanges` | `SubmoduleChanges.tsx` 为历史和对比读取文件列表，再按需读取所选文件。提交间对比使用固定提交，工作区对比使用空目标。嵌套路径相对于顶层仓库。 |
 | 子模块文件树 | `SubmoduleTree.tsx` 复用 `ChangesFileTree.tsx` 的目录、筛选和折叠规则，按可见行绘制只读预览。 |
-| 子仓库导航 | `SubmoduleNavigation.tsx` 从 `.gitmodules` 发现候选路径。点击入口后用 `fileSides` 核对 gitlink，并用空会话 ID 的 `worktreeStatus` 验证子仓库根目录，防止 Git 回退到父级。工作台保留父级视图和草稿，以子仓库路径加载 Files、History、Compare 和 Changes。 |
+| 子仓库导航 | 在 Changes 树点击子模块名称会进入子仓库的 Changes 树。勾选仍操作当前仓库，自动选中首行和返回上级不会触发进入。`SubmoduleNavigation.tsx` 从 `.gitmodules` 发现候选路径，清单未命中时由本次点击的 `fileSides` 结果识别 gitlink。`moduleEntry` 核对索引和子仓库根目录，旧版宿主通过 `fileSides` 和 `worktreeStatus` 核对。 |
 | 子仓库切换 | 同级切换替换导航栈顶。空闲时仅准备一个候选，优先选择父仓库前 32 个改动中的子模块，进入后只准备唯一同级模块。验证父级 gitlink 和子仓库根目录后，Files 可预读文件树，Changes 可预读状态及首个文件，Compare 可并行预读分支和文件列表。点击可复用两秒内完成的预检，同一目标仍在执行的列表查询可由新视图接管一次。 |
 | 子仓库预览 | `use-module-trail.ts` 管理跨视图的验证和只读状态。`ModuleVisits` 按父仓库和子仓库保留最多四份状态、历史首页和对比结果，分支或提交变更后清空旧结果。Changes 和 Compare 的明细缓存各限制为 8 MiB，预览有效期 45 秒。确认前不读取新文件，验证失败时隐藏预览。写操作重新核对工作树。 |
 | 查找快捷键 | `find-shortcuts.ts` 供 CodeMirror 和 `DiffFindBar` 共用。查找框打开时 Alt+C 切换区分大小写，Alt+V 切换全词匹配。编辑器自身的层叠上下文隔离查找栏，工具栏的弹出菜单显示在查找栏上方。 |

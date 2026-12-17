@@ -244,11 +244,12 @@ export function DiffView({ segment, path, palette, t, wrap, fileHeader, initialL
  * every save carries the buffer's base sha so the host can refuse stale
  * writes. A dense editor column avoids re-aligning rows on every keystroke.
  */
-export function SideBySideView({ t, path, palette, wrap, preferInline = false, fileHeader, renderSubmodule, previewOnly = false, previewCache, statsPath, fetchSides, writeChecked, scopeKey, gen, fallbackSegment, fallbackLoading, onNeedFallback, phantomListed, onBlockAction, onSaved, onDirtyChange }: {
+export function SideBySideView({ t, path, palette, wrap, preferInline = false, fileHeader, onOpenSubmodule, onSelectionRead, previewOnly = false, previewCache, statsPath, fetchSides, writeChecked, scopeKey, gen, fallbackSegment, fallbackLoading, onNeedFallback, phantomListed, onBlockAction, onSaved, onDirtyChange }: {
   previewOnly?: boolean
   previewCache?: SidePreviewCache
   fileHeader?: ReactNode
-  renderSubmodule?: (sides: FileSides, layer: SideLayer) => ReactNode
+  onOpenSubmodule?: (path: string) => void
+  onSelectionRead?: (submodule: boolean) => void
   preferInline?: boolean
   t: Translate
   path: string
@@ -283,7 +284,6 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   onDirtyChange: (dirty: boolean) => void
 }): ReactNode {
   const [layer, setLayer] = useState<SideLayer>('unstaged')
-  const [commitView, setCommitView] = useState<string | null>(null)
   const [inline, setInline] = useState(preferInline)
   const [editorSelection, setEditorSelection] = useState<EditorSelection | null>(null)
   const editorController = useRef<CodeEditorController | null>(null)
@@ -343,10 +343,10 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   const grammarGen = useSyncExternalStore(subscribeGrammarLoaded, grammarLoadCount)
   const dirty = !preview && isDirty(edit)
   const fileKey = JSON.stringify([statsPath, scopeKey, path])
-  const showCommits = commitView === fileKey
-  const moduleFiles = !preview && sides?.submodule && !dirty ? renderSubmodule : undefined
-  const browse = moduleFiles && !showCommits
-  const diff = browse ? '' : sides?.diff ?? ''
+  useEffect(() => {
+    if (!preview) onSelectionRead?.(!!sides?.submodule && !dirty)
+  }, [preview, sides, dirty, onSelectionRead])
+  const diff = sides?.diff ?? ''
   const patch = useMemo(() => parsePatch(diff), [diff])
   const rows = useMemo(() => patch === null ? [] : alignRows(patch), [patch])
   /**
@@ -391,7 +391,7 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
   // Only the rows the reader can see reach the DOM, and only they are re-lexed
   // line by line. Declared here because both the render and the highlighting
   // below are bounded by it.
-  const rowWindowKey = `${fileKey}\x1f${layer}\x1f${browse ? 'files' : sides?.diffSha ?? ''}`
+  const rowWindowKey = `${fileKey}\x1f${layer}\x1f${sides?.diffSha ?? ''}`
   const alignedGridRef = useRef<HTMLDivElement>(null)
   const denseGridRef = useRef<HTMLDivElement>(null)
   // The two columns themselves, for the rails that scroll them — see
@@ -730,20 +730,10 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
     <button type="button" aria-pressed={active} className={active ? css.sideTab + ' ' + css.sideTabActive : css.sideTab}
       onClick={onClick}>{label}</button>
   )
-  const tabs = <>
-    <span className={css.editorLayers}>
-      {tab(t('tabUnstaged'), layer === 'unstaged', () => switchLayer('unstaged'))}
-      {tab(t('tabStaged'), layer === 'staged', () => switchLayer('staged'))}
-    </span>
-    {moduleFiles ? <span className={css.editorLayers}>
-      {tab(t('submoduleFiles'), !showCommits, () => setCommitView(null))}
-      {tab(t('submoduleCommits'), showCommits, () => setCommitView(fileKey))}
-    </span> : null}
-  </>
-  if (browse) return <div className={css.sidePane}>
-    <EditorToolbar file={fileHeader} className={css.sideTabs}>{tabs}</EditorToolbar>
-    {moduleFiles(sides, layer)}
-  </div>
+  const tabs = <span className={css.editorLayers}>
+    {tab(t('tabUnstaged'), layer === 'unstaged', () => switchLayer('unstaged'))}
+    {tab(t('tabStaged'), layer === 'staged', () => switchLayer('staged'))}
+  </span>
   const bodyState = sideBodyState(rows, editable || inline)
   const finding = find.open && bodyState.kind !== 'editor' && find.query.trim().length > 0
   // Gitlinks have no text hunks. Whole-path staging stays in the tree.
@@ -859,7 +849,12 @@ export function SideBySideView({ t, path, palette, wrap, preferInline = false, f
       </EditorToolbar>
       {dirty ? <div className={css.sideNotice}>{t('editingNotice')}</div> : null}
       {sides.submodule ? (
-        <div className={css.sideNotice}>{t('submoduleReadOnly')}</div>
+        <div className={css.sideNotice}>
+          {t('submoduleReadOnly')}{' '}
+          {!preview && !dirty && onOpenSubmodule ? (
+            <button type="button" className={css.blockBtn} onClick={() => onOpenSubmodule(path)}>{t('openSubmodule')}</button>
+          ) : null}
+        </div>
       ) : (endingNotice || newlineNotice || layer === 'unstaged' && refusal !== null) ? <div className={`${css.sideNotice} ${css.sideReadOnly}`} title={layer === 'unstaged' ? readOnlyNotice : undefined}>
         <span>{[endingNotice, newlineNotice && t(newlineNotice), layer === 'unstaged' && refusal !== null
           ? t(refusal === 'encoding' ? 'encodingReadOnlyShort' : 'readOnlyShort') : null].filter(Boolean).join(' · ')}</span>

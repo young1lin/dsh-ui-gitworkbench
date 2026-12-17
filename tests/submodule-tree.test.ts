@@ -45,16 +45,11 @@ async function mount(files: readonly SubmoduleFile[], initialFile?: string) {
   return { read, render }
 }
 
-it('keeps repository actions on an empty layer without issuing a fabricated comparison', async () => {
-  const read = vi.fn<FetchSubmoduleChanges>()
-  const renderActions = vi.fn((module: SubmoduleRange) => createElement('button', { title: 'open-repository' }, module.path))
-  await act(async () => root.render(createElement(SubmoduleChanges, {
-    t, root: 'C:/repo', range: null, emptyPath: 'backend', gen: 0, read, renderActions, palette: 'github-dark', wrap: false,
-  })))
-  expect(renderActions).toHaveBeenCalledWith({ path: 'backend', base: '', target: '' })
-  expect(button('open-repository').textContent).toBe('backend')
+it('keeps repository actions on an empty comparison without requesting a patch', async () => {
+  const { read } = await mount([])
+  expect(button('open-repository').textContent).toBe(range.path)
   expect(document.body.textContent).toContain(t('submoduleNoChanges'))
-  expect(read).not.toHaveBeenCalled()
+  expect(read).toHaveBeenCalledExactlyOnceWith('C:/repo', range, expect.any(AbortSignal))
 })
 
 it('groups 349 changes, compacts single branches and windows expanded rows', async () => {

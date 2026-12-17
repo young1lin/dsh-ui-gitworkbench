@@ -133,8 +133,8 @@ function fixture(initialAhead = 0, initialFiles: readonly GitFile[] = []) {
   }
 }
 
-const tickFor = (name: string) => document.querySelector(`#workbench [data-gs-part="tree"] button[title="${name}"]`)!
-  .closest('li')!.querySelector<HTMLButtonElement>('[role="checkbox"]')!
+const changesRow = (name: string) => document.querySelector<HTMLButtonElement>(`#workbench [data-gs-part="tree"] button[title="${name}"]`)!
+const tickFor = (name: string) => changesRow(name).closest('li')!.querySelector<HTMLButtonElement>('[role="checkbox"]')!
 
 it('rolls back a tick and reports the error when the Git request rejects', async () => {
   const app = fixture(0, [main])
@@ -148,7 +148,9 @@ it('rolls back a tick and reports the error when the Git request rejects', async
 })
 
 it('releases a dirty gitlink after a successful parent add leaves the index unchanged', async () => {
-  const { app, win, name } = await selectPreview()
+  const { app, name } = changedCheckout()
+  await app.start()
+  const win = document.getElementById('workbench')!
   const refresh = Promise.withResolvers<WorkbenchStats>()
   app.fetchStats.mockReturnValueOnce(refresh.promise)
   await click(tickFor('backend'))
@@ -157,7 +159,9 @@ it('releases a dirty gitlink after a successful parent add leaves the index unch
   await act(async () => refresh.resolve(stats([main, { ...main, path: 'backend' }])))
   expect(tickFor('backend').getAttribute('aria-checked')).toBe('false')
   expect(win.querySelector<HTMLSelectElement>('[data-gs-part="module-picker"]')!.disabled).toBe(false)
-  await pickModule('backend')
+  expect(win.textContent).not.toContain(en.submoduleParent)
+  await click(changesRow('backend'))
+  await advance()
   expect(tickFor(name)).toBeTruthy()
 })
 
@@ -233,46 +237,41 @@ it('discards the old worktree queue and preserves a new tick for the same path a
   await act(async () => { second.resolve({ ok: true }) })
 })
 
-it('shows one inner patch at a time, follows nested changes and separates parent index from local edits', async () => {
-  const app = fixture(0, [{ ...main, path: 'lib[1]', staged: true }])
+it('keeps nested gitlink patches and commit IDs in a frozen Compare range', async () => {
+  const app = fixture()
   const head = 'a'.repeat(40), index = 'b'.repeat(40)
-  app.fetchFileSides.mockImplementation(async (_, path, layer) => {
-    const base = layer === 'staged' ? head : index
-    const targetText = `Subproject commit ${index}${layer === 'unstaged' ? '-dirty' : ''}\n`
-    const diff = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-Subproject commit ${base}\n+${targetText}`
-    return { diff, diffSha: layer, targetText, targetSha: index, submodule: true, binary: false, tooLarge: false }
-  })
-  let local = 'internal change'
+  const file = { ...main, path: 'lib[1]' }
+  app.fetchCompare.mockResolvedValue({ ...stats([file]), referenceRange: { base: head, head: index } })
+  app.fetchFileDiff.mockResolvedValue(`diff --git a/lib[1] b/lib[1]\nindex aaa..bbb 160000\n--- a/lib[1]\n+++ b/lib[1]\n@@ -1 +1 @@\n-Subproject commit ${head}\n+Subproject commit ${index}\n`)
   const read = vi.fn<NonNullable<WorkbenchProps['fetchSubmoduleChanges']>>(async (_, request) => {
     const { path, file, target } = request
     if (file === undefined) return { kind: 'files', files: path === 'lib[1]' ? [
       { path: 'one.txt', status: 'M' }, { path: 'two.txt', status: 'M' },
-      { path: 'inner', status: 'M', submodule: { path: 'lib[1]/inner', base: index, target } },
+      { path: 'inner', status: 'M', submodule: { path: 'lib[1]/inner', base: head, target } },
     ] : [{ path: 'child.txt', status: 'M' }] }
-    const text = target === null ? local : 'staged only'
-    return { kind: 'diff', diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old value\n+${file} ${text}\n` }
+    return { kind: 'diff', diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old value\n+${file} revision change\n` }
   })
   Object.assign(app.props, { fetchSubmoduleChanges: read })
   await app.start()
+  await openCompare()
+  await click(changesRow('lib[1]'))
   const pane = document.getElementById('workbench')!
-  expect(pane.textContent).toContain('one.txt internal change')
+  expect(pane.textContent).toContain('one.txt revision change')
   expect(pane.textContent).toContain('old value')
   expect(pane.querySelector('.cm-editor')).toBeNull()
-  expect(read).toHaveBeenLastCalledWith(path, { path: 'lib[1]', base: index, target: null, file: 'one.txt' }, expect.any(AbortSignal))
+  await click(buttonNamed(pane, en.submoduleCommits))
+  expect(pane.textContent).toContain(index)
+  expect(pane.textContent).not.toContain('one.txt revision change')
+  await click(buttonNamed(pane, en.submoduleFiles))
+  expect(read).toHaveBeenLastCalledWith(path, { path: 'lib[1]', base: head, target: index, file: 'one.txt' }, expect.any(AbortSignal))
   expect(read.mock.calls.some(([, req]) => req.file === 'two.txt')).toBe(false)
   const select = (name: string) => click(pane.querySelector<HTMLElement>(`button[title="${name}"]`)!)
   await select('two.txt')
-  expect(pane.textContent).toContain('two.txt internal change')
-  expect(pane.textContent).not.toContain('one.txt internal change')
+  expect(pane.textContent).toContain('two.txt revision change')
+  expect(pane.textContent).not.toContain('one.txt revision change')
   await select('inner')
-  expect(pane.textContent).toContain('child.txt internal change')
-  local = 'fresh edit'
-  await app.change(['lib[1]/inner/child.txt'])
-  expect(pane.textContent).toContain('child.txt fresh edit')
-  await click(buttonNamed(pane, en.tabStaged))
-  expect(read).toHaveBeenLastCalledWith(path, { path: 'lib[1]', base: head, target: index, file: 'one.txt' }, expect.any(AbortSignal))
-  expect(pane.textContent).toContain('one.txt staged only')
-  expect(pane.textContent).not.toContain('fresh edit')
+  expect(pane.textContent).toContain('child.txt revision change')
+  expect(read).toHaveBeenLastCalledWith(path, { path: 'lib[1]/inner', base: head, target: index, file: 'child.txt' }, expect.any(AbortSignal))
   expect(app.runGitOp).not.toHaveBeenCalled()
 })
 
@@ -358,7 +357,7 @@ it('shows the correct submodule commits in inline and split views without text a
   expect(buttonNamed(document, en.blockUnstage)).toBeUndefined()
 })
 
-it('opens submodule files first and preserves the layer when switching to commit IDs and back', async () => {
+it('shows a staged deletion as a read-only gitlink without an intermediate file browser', async () => {
   const oid = 'd'.repeat(40)
   const deletion = `diff --git a/lib b/lib\ndeleted file mode 160000\n--- a/lib\n+++ /dev/null\n@@ -1 +0,0 @@\n-Subproject commit ${oid}\n`
   await act(async () => root.render(createElement(SideBySideView, {
@@ -369,20 +368,13 @@ it('opens submodule files first and preserves the layer when switching to commit
       submodule: true, binary: false, tooLarge: false,
     }),
     writeChecked: vi.fn(), onBlockAction: vi.fn(), onSaved: vi.fn(), onDirtyChange: vi.fn(),
-    renderSubmodule: (sides, layer) => `inner-${layer}-${sides.diffSha}`,
   })))
-  expect(document.body.textContent).toContain('inner-unstaged-unstaged')
-  expect(document.querySelector('.cm-editor')).toBeNull()
-  expect(document.querySelector(`[aria-label="${en.editorActions}"]`)).toBeNull()
   await click(buttonNamed(document, en.tabStaged))
-  expect(document.body.textContent).toContain('inner-staged-staged')
-  await click(buttonNamed(document, en.submoduleCommits))
-  expect(document.body.textContent).not.toContain('inner-staged-staged')
   expect(document.body.textContent).toContain(oid)
   expect(document.body.textContent).not.toContain(en.finalNewlineRemoved)
-  await click(buttonNamed(document, en.submoduleFiles))
-  expect(document.body.textContent).toContain('inner-staged-staged')
-  expect(document.body.textContent).not.toContain(oid)
+  expect(buttonNamed(document, en.submoduleFiles)).toBeUndefined()
+  expect(buttonNamed(document, en.submoduleCommits)).toBeUndefined()
+  expect(document.querySelector(`[aria-label="${en.blockUnstage}"]`)).toBeNull()
 })
 
 it('uses the patch from fileSides without a second whole-file request', async () => {
@@ -1112,31 +1104,140 @@ it('keeps discovery stable when Git normalizes a Windows session path', async ()
   expect(reads.map(([source]) => source)).toEqual([path])
 })
 
-async function selectPreview() {
+function changedCheckout() {
   const app = submoduleFixture()
+  Object.assign(app.props, { fetchSubmoduleChanges: vi.fn(async () => ({ kind: 'files', files: [] })) })
   const name = 'src/server.go'
   const parent = { ...main, path: 'backend' }
   app.fetchStats.mockImplementation(async dir => dir === app.root
     ? { ...stats([main, { ...main, path: name }], 0, dir), branch: 'child-dev' } : stats([main, parent], 0, dir))
-  const read = vi.fn<NonNullable<WorkbenchProps['fetchSubmoduleChanges']>>(async (_, request) => request.file
-    ? { kind: 'diff', diff: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+' + request.file + '\n' }
-    : { kind: 'files', files: [{ path: 'main.go', status: 'M' }, { path: name, status: 'M' }] })
-  Object.assign(app.props, { fetchSubmoduleChanges: read })
-  await app.start()
-  const win = document.getElementById('workbench')!
-  const preview = () => win.querySelector<HTMLElement>('[data-gs-part="diff"]')!
-  await click(win.querySelector<HTMLButtonElement>('[data-gs-part="tree"] button[title="backend"]')!)
-  await click(preview().querySelector<HTMLButtonElement>(`button[title="${name}"]`)!)
-  return { app, name, read, win, preview }
+  return { app, name, parent }
 }
 
-it('opens native Changes on the selected inner file, stages only in the child, and restores the preview', async () => {
-  const { app, name, read, win, preview } = await selectPreview()
-  await click(buttonNamed(preview(), en.tabChanges))
+it('enters the child Changes tree on a single click and restores the parent without a nested preview', async () => {
+  const { app, name } = changedCheckout()
+  const entry = vi.fn(async () => ({ kind: 'module', root: app.root, head: 'e'.repeat(40), branch: 'child-dev', hasManifest: false }))
+  Object.assign(app.props, { fetchModuleEntry: entry })
+  await app.start()
+  const win = document.getElementById('workbench')!
+  await click(changesRow('backend'))
   await advance()
+  expect(win.querySelector('[data-gs-part="module-bar"] code')?.textContent).toBe('backend')
+  expect(win.querySelector('[data-dock-page]')?.getAttribute('data-dock-page')).toBe('files')
+  expect(changesRow(name)).toBeTruthy()
+  expect(changesRow('backend')).toBeNull()
+  expect(entry).toHaveBeenCalledWith(path, 'backend', expect.any(AbortSignal))
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+  expect(app.runGitOp).not.toHaveBeenCalled()
+  await click(changesRow(name))
   expect(app.fetchFileSides).toHaveBeenCalledWith(app.root, name, 'unstaged', expect.any(AbortSignal))
-  const tick = win.querySelector(`[data-gs-part="tree"] button[title="${name}"]`)?.closest('li')?.querySelector<HTMLButtonElement>('[role="checkbox"]')!
-  expect(tick).toBeTruthy()
+  expect(win.querySelector('[data-dock-page]')?.getAttribute('data-dock-page')).toBe('code')
+  await click(buttonNamed(win, en.submoduleParent))
+  await advance(1200)
+  expect(changesRow('backend')).toBeTruthy()
+  expect(changesRow(name)).toBeNull()
+  expect(win.querySelector('[data-dock-page]')?.getAttribute('data-dock-page')).toBe('files')
+  expect(win.textContent).not.toContain(en.submoduleParent)
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+})
+
+it('does not enter an automatically selected gitlink on initial load, refresh or Back', async () => {
+  const { app, name, parent } = changedCheckout()
+  const read = app.fetchStats.getMockImplementation()!
+  app.fetchStats.mockImplementation(async (...args) => args[0] === path ? stats([parent]) : read(...args))
+  await app.start()
+  await advance(1000)
+  expect(document.querySelector('#workbench [data-dock-page]')?.getAttribute('data-dock-page')).toBe('files')
+  expect(content('workbench')).not.toContain(en.submoduleParent)
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+  await click(changesRow('backend'))
+  await advance()
+  expect(changesRow(name)).toBeTruthy()
+  await click(buttonNamed(document.getElementById('workbench')!, en.submoduleParent))
+  await app.change(['backend'])
+  await advance(MIN_AUTO_INTERVAL_MS + REFRESH_BATCH_MS)
+  expect(changesRow('backend')).toBeTruthy()
+  expect(content('workbench')).not.toContain(en.submoduleParent)
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+})
+
+it('enters an unlisted gitlink even if its manifest is still loading at click time', async () => {
+  const { app, name } = changedCheckout()
+  const wait = Promise.withResolvers<void>()
+  const read = app.fetchFileSides.getMockImplementation()!
+  app.fetchFileSides.mockImplementation(async (...args) => {
+    if (args[1] === '.gitmodules') await wait.promise
+    return read(...args)
+  })
+  await app.start()
+  expect(document.querySelector('#workbench [data-gs-part="module-picker"]')).toBeNull()
+  await click(changesRow('backend'))
+  await advance()
+  expect(changesRow(name)).toBeTruthy()
+  await act(async () => wait.resolve())
+  await advance()
+  expect(changesRow(name)).toBeTruthy()
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+})
+
+it('keeps a newer ordinary Changes selection when a slow module entry resolves', async () => {
+  const { app } = changedCheckout()
+  const pending = Promise.withResolvers<void>()
+  const entry = vi.fn(async () => {
+    await pending.promise
+    return { kind: 'module', root: app.root, head: 'a'.repeat(40), branch: 'child-dev', hasManifest: false }
+  })
+  Object.assign(app.props, { fetchModuleEntry: entry })
+  await app.start()
+  await click(changesRow('backend'))
+  expect(entry).toHaveBeenCalledWith(path, 'backend', expect.any(AbortSignal))
+  await click(changesRow(main.path))
+  await act(async () => pending.resolve())
+  await advance()
+  expect(content('workbench')).not.toContain(en.submoduleParent)
+  expect(changesRow('backend')).toBeTruthy()
+  expect(document.querySelector('#workbench [data-gs-part="file-navigation"]')?.textContent).toContain(main.path)
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+})
+
+it('cancels gitlink discovery if the user returns to the Changes list before file data arrives', async () => {
+  const { app } = changedCheckout()
+  const pending = Promise.withResolvers<void>()
+  const read = app.fetchFileSides.getMockImplementation()!
+  app.fetchFileSides.mockImplementation(async (...args) => {
+    if (args[1] === 'backend') await pending.promise
+    const sides = await read(...args)
+    return args[1] === '.gitmodules' ? { ...sides!, targetText: '' } : sides
+  })
+  await app.start()
+  await click(changesRow('backend'))
+  await click(document.querySelector<HTMLButtonElement>('#workbench [data-gs-part="file-navigation"] button')!)
+  await act(async () => pending.resolve())
+  await advance()
+  expect(changesRow('backend')).toBeTruthy()
+  expect(content('workbench')).not.toContain(en.submoduleParent)
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+})
+
+it('stays in the parent when the Changes link points to an unavailable checkout', async () => {
+  const { app } = changedCheckout()
+  Object.assign(app.props, { fetchModuleEntry: async () => ({ kind: 'unavailable' }) })
+  await app.start()
+  await click(changesRow('backend'))
+  await advance()
+  expect(content('workbench')).toContain(en.submoduleUnavailable)
+  expect(content('workbench')).not.toContain(en.submoduleParent)
+  expect(app.runGitOp).not.toHaveBeenCalled()
+  expect(app.fetchStats.mock.calls.some(([dir]) => dir === app.root)).toBe(false)
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+})
+
+it('stages selected files only in the child after entering through the Changes tree', async () => {
+  const { app, name } = changedCheckout()
+  await app.start()
+  await click(changesRow('backend'))
+  await advance()
+  const tick = tickFor(name)
   const status = app.fetchStats.getMockImplementation()!
   app.fetchStats.mockImplementationOnce(async (...args) => {
     const snapshot = (await status(...args))!
@@ -1145,15 +1246,91 @@ it('opens native Changes on the selected inner file, stages only in the child, a
   await click(tick)
   await advance(1200)
   expect(app.runGitOp).toHaveBeenCalledWith('stage', app.root, { paths: [name] }, expect.any(AbortSignal))
-  read.mockClear()
-  await click(buttonNamed(win, en.submoduleParent))
-  await advance(1500)
-  expect(read.mock.calls.at(-1)?.[1]).toMatchObject({ path: 'backend', file: name })
-  expect(preview().querySelector(`button[aria-pressed="true"][title="${name}"]`)).toBeTruthy()
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
 })
 
+it('keeps unsaved parent edits until the user confirms entering a child from Changes', async () => {
+  const { app, name } = changedCheckout()
+  await app.start()
+  const win = document.getElementById('workbench')!
+  const editor = () => EditorView.findFromDOM(win.querySelector('.cm-editor')!)!
+  await act(async () => { editor().dispatch({ changes: { from: 0, insert: 'unsaved_' } }) })
+  await click(changesRow('backend'))
+  await click(buttonNamed(win, en.unsavedStay))
+  expect(editor().state.doc.toString()).toContain('unsaved_')
+  expect(changesRow(name)).toBeNull()
+  await click(changesRow('backend'))
+  await click(buttonNamed(win, en.unsavedLeave))
+  await advance()
+  expect(changesRow(name)).toBeTruthy()
+  expect(app.runGitOp).not.toHaveBeenCalled()
+})
+
+it('opens a nested module in place and returns one Changes tree at a time', async () => {
+  const { app, parent } = changedCheckout()
+  const nested = app.root + '/frontend'
+  const read = app.fetchWorktreeStatus.getMockImplementation()!
+  app.fetchWorktreeStatus.mockImplementation(async (...args) => args[1] !== nested ? read(...args) : {
+    ...(await read(...args))!, repoRoot: nested, mainWorktreePath: nested, worktrees: [{ path: nested, branch: 'nested', head: 'abc' }],
+  })
+  app.fetchStats.mockImplementation(async dir => stats(dir === path ? [parent] :
+    [{ ...main, path: dir === app.root ? 'frontend' : 'child.txt' }], 0, dir))
+  await app.start()
+  const win = document.getElementById('workbench')!
+  for (const module of ['backend', 'frontend']) {
+    await click(changesRow(module))
+    await advance()
+    expect(win.querySelector('[data-gs-part="module-bar"] code')?.textContent).toBe(module)
+  }
+  expect(changesRow('child.txt')).toBeTruthy()
+  for (const name of ['frontend', 'backend']) {
+    await click(buttonNamed(win, en.submoduleParent))
+    await advance()
+    expect(changesRow(name)).toBeTruthy()
+    expect(win.querySelector('[data-dock-page]')?.getAttribute('data-dock-page')).toBe('files')
+  }
+  expect(app.props.fetchSubmoduleChanges).not.toHaveBeenCalled()
+  expect(app.runGitOp).not.toHaveBeenCalled()
+})
+
+it('treats a stale manifest entry as a regular file in Changes', async () => {
+  const { app } = changedCheckout()
+  Object.assign(app.props, { fetchModuleEntry: async () => ({ kind: 'file' }) })
+  const read = app.fetchFileSides.getMockImplementation()!
+  app.fetchFileSides.mockImplementation(async (...args) => args[1] !== 'backend' ? read(...args) : {
+    ...(await read(...args))!, targetText: 'a normal file\n', submodule: undefined,
+  })
+  await app.start()
+  await click(changesRow('backend'))
+  await advance()
+  expect(content('workbench')).toContain('a normal file')
+  expect(content('workbench')).not.toContain(en.submoduleUnavailable)
+  expect(content('workbench')).not.toContain(en.submoduleParent)
+  expect(app.fetchStats.mock.calls.some(([dir]) => dir === app.root)).toBe(false)
+})
+
+async function selectWorkingComparison() {
+  const { app, name } = changedCheckout()
+  const status = app.fetchWorktreeStatus.getMockImplementation()!
+  app.fetchWorktreeStatus.mockImplementation(async (...args) => args[1] !== app.root ? status(...args) : {
+    ...(await status(...args))!, branches: ['child-dev'], remoteBranches: [],
+    worktrees: [{ path: app.root, branch: 'child-dev', head: 'e'.repeat(40) }],
+  })
+  const read = vi.fn<NonNullable<WorkbenchProps['fetchSubmoduleChanges']>>(async (_, request) => request.file
+    ? { kind: 'diff', diff: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+' + request.file + '\n' }
+    : { kind: 'files', files: [{ path: 'main.go', status: 'M' }, { path: name, status: 'M' }] })
+  Object.assign(app.props, { fetchSubmoduleChanges: read })
+  await app.start()
+  await openCompare()
+  await pickModule('backend')
+  const win = document.getElementById('workbench')!
+  const preview = () => win.querySelector<HTMLElement>('[data-gs-part="module-comparison"]')!
+  await click(preview().querySelector<HTMLButtonElement>(`button[title="${name}"]`)!)
+  return { app, name, win, preview }
+}
+
 it('opens the selected file directly for editing in its own checkout', async () => {
-  const { app, name, win, preview } = await selectPreview()
+  const { app, name, win, preview } = await selectWorkingComparison()
   await click(buttonNamed(preview(), en.editFile))
   await advance()
   expect(win.querySelector('[data-dock-page]')?.getAttribute('data-dock-page')).toBe('code')
@@ -1163,7 +1340,7 @@ it('opens the selected file directly for editing in its own checkout', async () 
 })
 
 it('opens file history in the child with an exact repository-relative path', async () => {
-  const { app, name, preview } = await selectPreview()
+  const { app, name, preview } = await selectWorkingComparison()
   await click(buttonNamed(preview(), en.tabHistory))
   await advance(350)
   const calls = app.fetchCommits.mock.calls.filter(([root]) => root === app.root)
@@ -1173,24 +1350,22 @@ it('opens file history in the child with an exact repository-relative path', asy
 })
 
 it('waits for child branches before comparing a changed module', async () => {
-  const app = submoduleFixture()
+  const { app } = changedCheckout()
   const getStatus = app.fetchWorktreeStatus.getMockImplementation()!
-  let release!: () => void
-  const wait = new Promise<void>(resolve => { release = resolve })
+  const pending = Promise.withResolvers<void>()
+  Object.assign(app.props, { fetchModuleEntry: async () => ({
+    kind: 'module', root: app.root, branch: 'child-dev', head: 'e'.repeat(40), hasManifest: false,
+  }) })
   app.fetchWorktreeStatus.mockImplementation(async (...args) => {
-    if (args[1] === app.root) await wait
+    if (args[1] === app.root) await pending.promise
     return getStatus(...args)
   })
-  app.fetchStats.mockImplementation(async dir => ({
-    ...stats(dir === path ? [{ ...main, path: 'backend' }] : [], 0, dir), branch: dir === path ? branch : 'child-dev',
-  }))
-  Object.assign(app.props, { fetchSubmoduleChanges: async () => ({ kind: 'files', files: [] }) })
   await app.start()
-  const pane = document.querySelector('#workbench [data-gs-part="diff"]')!
-  await click(buttonNamed(pane, en.tabCompare))
+  await click(changesRow('backend'))
   await advance()
+  await openCompare()
   expect(app.fetchCompare).not.toHaveBeenCalled()
-  await act(async () => { release() })
+  await act(async () => pending.resolve())
   await advance()
   expect(app.fetchCompare).toHaveBeenCalledExactlyOnceWith(app.root, 'main', 'child-dev', expect.any(AbortSignal))
 })

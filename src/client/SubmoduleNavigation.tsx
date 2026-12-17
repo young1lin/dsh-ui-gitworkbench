@@ -23,6 +23,7 @@ interface Destination {
   path: string
   siblings: ReadonlySet<string>
   sibling?: boolean
+  changesList?: boolean
   tab: Tab
   range?: SubmoduleRange
   file?: string
@@ -48,6 +49,7 @@ export interface ModuleNavigation {
   manifests: ModuleManifests
   previews: ModulePreviews
   restorePath?: string
+  changesList?: boolean
   preparingBase?: string
   navigate: (to?: Destination, close?: boolean) => void
   fetchWorktreeStatus: WorkbenchProps['fetchWorktreeStatus']
@@ -66,6 +68,7 @@ interface Options extends ModuleNavigation {
   root?: string
   gen: number
   files: readonly GitFile[]
+  activeChange?: string
   fetchSubmoduleChanges: WorkbenchProps['fetchSubmoduleChanges']
   fetchFileSides: WorkbenchProps['fetchFileSides']
   subscribeToChanges: WorkbenchProps['subscribeToChanges']
@@ -73,6 +76,8 @@ interface Options extends ModuleNavigation {
   openHere: (tab: Tab, file?: string, edit?: boolean) => void
   guardLeave: (act: () => void, same: boolean) => void
 }
+
+type OpenOptions = Pick<Destination, 'range' | 'file' | 'edit' | 'sibling' | 'changesList'> & { confirmed?: boolean }
 
 const EMPTY: ReadonlySet<string> = new Set()
 const INTENT_MS = 2_000
@@ -111,6 +116,7 @@ export function useModuleNavigation(options: Options) {
   const manifestDirty = useRef(false)
   const [failed, setFailed] = useState(false)
   const [pending, setPending] = useState<string>()
+  const [selectedChange, setSelectedChange] = useState<string>()
   const request = useRef<AbortController | null>(null)
   const latest = useRef(options)
   latest.current = options
@@ -265,22 +271,42 @@ export function useModuleNavigation(options: Options) {
   useEffect(() => {
     setFailed(false)
     setPending(undefined)
+    setSelectedChange(undefined)
     return () => request.current?.abort()
   }, [root, enabled, tab])
 
+  useEffect(() => {
+    if (selectedChange && selectedChange !== options.activeChange) setSelectedChange(undefined)
+  }, [selectedChange, options.activeChange])
+
   const disabled = busy || pending !== undefined
-  const cancelOpen = () => {
-    clearIntent()
+  const cancelSelection = () => {
     request.current?.abort()
+    request.current = null
+    setSelectedChange(undefined)
     setPending(undefined)
     setFailed(false)
   }
-  const open = async (path: string, next: Tab, range?: SubmoduleRange, confirmed = false, file?: string, edit?: boolean, sibling = false): Promise<'file' | void> => {
+  const cancelOpen = () => {
+    clearIntent()
+    cancelSelection()
+  }
+  const revealChange = (path: string, discover = false) => {
+    const view = latest.current
+    view.guardLeave(() => {
+      if (discover) setSelectedChange(path)
+      view.openHere('changes', path)
+    }, path === view.activeChange)
+  }
+  const open = async (path: string, next: Tab, { range, confirmed, file, edit, sibling, changesList }: OpenOptions = {}): Promise<'file' | void> => {
     if (busy || !enabled || !root) return
+    setSelectedChange(undefined)
     const parentRoot = sibling && current ? current.parentRoot : root
     const siblings = sibling && current ? current.siblings : paths
     const child = childRoot(parentRoot, path)
     if (!child) { setFailed(true); return }
+    const destination = { root: child, parentRoot, path, tab: next, siblings, sibling,
+      changesList: sibling ? current?.changesList : changesList }
     request.current?.abort()
     const checkLink = !confirmed && (!range || (range.base === '' && range.target === ''))
     const item = intent.current
@@ -306,37 +332,37 @@ export function useModuleNavigation(options: Options) {
         // Its controller now belongs to the destination until the next switch.
         if (preparation && (next === 'changes' || next === 'compare')) {
           preparation.opened = true
-          latest.current.navigate({ root: child, parentRoot, path, tab: next, siblings, sibling,
-            status: prior.status, preparation })
+          latest.current.navigate({ ...destination, status: prior.status, preparation })
           return
         }
-        latest.current.navigate({ root: child, parentRoot, path, tab: next, siblings, sibling,
-          status: prior.status, verification: { controller: ctrl, answer, preview: pendingPreview?.preview } })
+        latest.current.navigate({ ...destination, status: prior.status,
+          verification: { controller: ctrl, answer, preview: pendingPreview?.preview } })
       }, false)
       return
     }
     setPending(path)
     setFailed(false)
     try {
-      // Nested ranges come from the host's gitlink traversal. Picker and
-      // Files entries need an index check even for a clean checkout.
+      // Nested ranges come from the host's gitlink traversal. Picker and tree
+      // entries need an index check even for a clean checkout.
       const [status, linked] = await checking
       if (ctrl.signal.aborted) return
-      if (checkLink) {
-        if (linked === false && next === 'files' && !sibling) {
-          const filtered = new Set([...paths].filter(name => name !== path))
-          manifests.put(root, filtered)
-          setList({ root, paths: filtered })
-          return 'file'
-        }
-        if (!linked) { setFailed(true); return }
+      if (checkLink && linked === false && !sibling && (next === 'files' || changesList)) {
+        const filtered = new Set([...paths].filter(name => name !== path))
+        manifests.put(root, filtered)
+        setList({ root, paths: filtered })
+        return 'file'
       }
       // In a deinitialized submodule Git can resolve the ancestor instead.
-      if (!status || !matchesModule(status, child)) { setFailed(true); return }
+      if ((checkLink && !linked) || !status || !matchesModule(status, child)) {
+        setFailed(true)
+        if (changesList) revealChange(path)
+        return
+      }
       if (!latest.current.busy) latest.current.guardLeave(() => {
         if (ctrl.signal.aborted || latest.current.busy) return
         options.previews.visits.remember(parentRoot, child, status)
-        latest.current.navigate({ root: child, parentRoot, path, tab: next, range, status, file, edit, siblings, sibling })
+        latest.current.navigate({ ...destination, range, status, file, edit })
       }, false)
     } catch {
       if (!ctrl.signal.aborted) setFailed(true)
@@ -345,7 +371,21 @@ export function useModuleNavigation(options: Options) {
     }
   }
 
-  const switchTo = (name: string) => void open(name, tab, undefined, false, undefined, undefined, true)
+  const openChanges = async (path: string) => {
+    if (await open(path, 'changes', { changesList: true }) === 'file') revealChange(path)
+  }
+  const selectChange = (path: string) => {
+    if (paths.has(path)) return void openChanges(path)
+    cancelSelection()
+    revealChange(path, true)
+  }
+  // Only the first live read after a click may discover an unlisted gitlink.
+  // Default selection, Back and refresh must never enter a checkout on their own.
+  const onSelectionRead = selectedChange && selectedChange === options.activeChange ? (link: boolean) => {
+    setSelectedChange(undefined)
+    if (link) void openChanges(selectedChange)
+  } : undefined
+  const switchTo = (name: string) => void open(name, tab, { sibling: true })
   const bar = current || paths.size || failed || pending ? (
     <div className={css.moduleBar} data-gs-part="module-bar">
       {current ? <>
@@ -382,7 +422,7 @@ export function useModuleNavigation(options: Options) {
     const child = prefix && range.path.startsWith(prefix + '/') ? range.path.slice(prefix.length + 1) : range.path
     const go = (target: Tab, edit = false) => {
       if (here) options.guardLeave(() => options.openHere(target, file, edit), false)
-      else void open(child, target, { ...range, path: child }, false, file, edit)
+      else void open(child, target, { range: { ...range, path: child }, file, edit })
     }
     const button = (label: Parameters<Translate>[0], target: Tab, edit = false) =>
       <button type="button" className={css.miniBtn} disabled={disabled} onClick={() => go(target, edit)}>{t(label)}</button>
@@ -396,7 +436,8 @@ export function useModuleNavigation(options: Options) {
   }
   return {
     bar, paths, searchRefs, cancelOpen, prepare, clearIntent, opening: pending !== undefined,
-    openFiles: (path: string, confirmed?: boolean) => open(path, 'files', undefined, confirmed),
+    openFiles: (path: string, confirmed?: boolean) => open(path, 'files', { confirmed }),
+    openChanges, selectChange, cancelSelection, onSelectionRead,
     actions: buttons(false), comparisonActions: buttons(true),
     initialFile: (path: string) => options.restorePath?.startsWith(path + '/') ? options.restorePath.slice(path.length + 1) : undefined,
   }

@@ -149,21 +149,13 @@ function Contents({ viewer, range, back, initialFile }: {
   </>
 }
 
-export function SubmoduleChanges({ range, revision, initialFile, emptyPath, ...viewer }: Viewer & {
-  range: SubmoduleRange | null
+export function SubmoduleChanges({ range, revision, initialFile, ...viewer }: Viewer & {
+  range: SubmoduleRange
   revision?: { segment: string; fileHeader?: ReactNode }
   initialFile?: string
-  emptyPath?: string
 }): ReactNode {
   const [showIds, setShowIds] = useState(false)
   const { t, palette, wrap } = viewer
-  if (!range) return <>
-    {emptyPath && viewer.renderActions ? <div className={css.submoduleHeader}>
-      <code title={emptyPath}>{emptyPath}</code>
-      {viewer.renderActions({ path: emptyPath, base: '', target: '' })}
-    </div> : null}
-    <div className={css.empty}>{t('submoduleNoChanges')}</div>
-  </>
   return <>
     {revision ? <EditorToolbar file={revision.fileHeader} className={css.sideTabs}>
       <button type="button" className={css.sideTab} aria-pressed={!showIds} onClick={() => setShowIds(false)}>{t('submoduleFiles')}</button>

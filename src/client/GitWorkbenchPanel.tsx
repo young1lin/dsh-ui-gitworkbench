@@ -82,7 +82,7 @@ import { SubmoduleChanges, type FetchSubmoduleChanges } from './SubmoduleChanges
 import { SubmoduleComparison } from './SubmoduleComparison.tsx'
 import { compareSelection, MODULE_WORKTREE } from './compare-selection.ts'
 import { fileHistory, isModuleRoot, matchesModule, modulePlace, useModuleNavigation, type ModuleFrame, type ModuleNavigation } from './SubmoduleNavigation.tsx'
-import { revisionGitlink, workingGitlink } from './submodule-range.ts'
+import { revisionGitlink } from './submodule-range.ts'
 import { PaneDivider, usePaneDrag } from './PaneDivider.tsx'
 import { EnvCard } from './EnvCard.tsx'
 import {
@@ -386,7 +386,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
   const [selected, setSelected] = useState<string | null>(null)
   const enteringModule = useRef(false)
   const restoredCommit = useRef<string | null>(null)
-  const [restorePath, setRestorePath] = useState<string>()
+  const [moduleView, setModuleView] = useState<Pick<ModuleNavigation, 'restorePath' | 'changesList'>>({})
   /** Generation counter — bumped on drawer open, manual refresh and source switch:
    *  the events after which working-tree content can genuinely differ. Tab and
    *  commit selection do NOT bump it (they change which view is shown, not the
@@ -669,7 +669,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
   // The snapshot follows the worktree key. Reset the user selections and queued
   // operations that still belong to the previous worktree.
   useEffect(() => {
-    if (!enteringModule.current) { setHistoryRef(null); setSelected(null); setRestorePath(undefined) }
+    if (!enteringModule.current) { setHistoryRef(null); setSelected(null); setModuleView({}) }
     enteringModule.current = false
     // The old worktree's ahead/behind would otherwise ride out the switch above
     // a file list that has already been emptied.
@@ -1130,7 +1130,10 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
     setCommitHash(null)
     setHistoryRef(restore?.historyRef ?? null)
     setSelected(next?.file ?? restore?.selected ?? null)
-    setRestorePath(!next && !close && moduleFrame?.file ? moduleFrame.path + '/' + moduleFrame.file : undefined)
+    setModuleView({
+      restorePath: !next && !close && moduleFrame?.file ? moduleFrame.path + '/' + moduleFrame.file : undefined,
+      changesList: !close && (next ?? moduleFrame)?.changesList,
+    })
     if (next?.file && next.tab === 'files') {
       const key = pathKey(next.root)
       rememberPlace(key, modulePlace(placeAt(filesPlaces, key), next.file))
@@ -1172,7 +1175,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
       {open || dock ? (
         <Drawer
           key={moduleFrame?.root ?? ''}
-          modules={{ current: moduleFrame, manifests, previews, restorePath, navigate, fetchWorktreeStatus, fetchStats, fetchCompare, fetchModuleEntry, preparingBase }}
+          modules={{ current: moduleFrame, manifests, previews, ...moduleView, navigate, fetchWorktreeStatus, fetchStats, fetchCompare, fetchModuleEntry, preparingBase }}
           docked={dock !== undefined} active={live} bindNativeClose={dock?.bindClose}
           sessionId={sessionId}
           inputActions={inputActions}
@@ -1209,7 +1212,7 @@ export function GitWorkbenchPanel({ dock, referencePreview, annotations, statsQu
           historyRef={effectiveHistoryRef}
           onHistoryRef={setHistoryRef}
           historyQuery={historyQuery}
-          onHistoryQuery={setHistoryQuery}
+          onHistoryQuery={tab === 'history' ? setHistoryQuery : restoreQuery}
           historyError={historyError}
           fetchAuthors={fetchAuthors}
           fetchRepoTree={fetchRepoTree}
@@ -1510,7 +1513,10 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   const layoutRef = useRef<HTMLDivElement>(null)
   const commitLayout = useHistoryLayout(layoutRef, docked, historyLayout)
   const splitHistory = docked && tab === 'history' && commitLayout === 'columns'
-  const [dockPages, setDockPages] = useState(() => modules.current?.edit ? dockNavigate(DOCK_PAGES, 'files', 'code') : DOCK_PAGES)
+  const [dockPages, setDockPages] = useState(() => {
+    if (modules.current?.edit) return dockNavigate(DOCK_PAGES, 'files', 'code')
+    return modules.changesList ? dockNavigate(DOCK_PAGES, 'changes', 'files') : DOCK_PAGES
+  })
   const [openedRevisions, setOpenedRevisions] = useState<{ history: string | null; compare: string | null }>({ history: null, compare: null })
   const revisionView = `${filesKey}\x1f${viewKey}`
   const readonlyRevision = tab === 'history' || tab === 'compare'
@@ -1525,7 +1531,6 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
     setDockPages(prev => dockNavigate(prev, 'history', 'files'))
   }, [onSelectCommit])
   const openPath = tab === 'files' ? placeAt(filesPlaces, filesKey).open : active
-  const dockPage = dockVisiblePage(tab, dockPages[tab], showDetail && openPath !== null, splitHistory)
   const detailPath = tab === 'changes' && dirtyFile !== null ? dirtyFile.source : statsPath
   const detailFile = useRef({ file: activeFile, source: detailPath })
   detailFile.current = { file: activeFile, source: detailPath }
@@ -1646,7 +1651,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   const leaveSource = (next: string): void => guardLeave(() => onSwitchSource(next), samePath(next, statsPath))
   const moduleNav = useModuleNavigation({
     ...modules, t, tab, root: stats.repoRoot ?? statsPath, gen, fetchFileSides, guardLeave, searchBranches, subscribeToChanges,
-    files: stats.files, fetchSubmoduleChanges,
+    files: stats.files, activeChange: tab === 'changes' ? active ?? undefined : undefined, fetchSubmoduleChanges,
     enabled: (visible || !!modules.current?.verification) && !!fetchSubmoduleChanges && !sourceError,
     dirty: leaveGuard.dirty, busy: busy !== null || pendingTicks.size > 0,
     warmTree: async (child, signal) => {
@@ -1666,6 +1671,10 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
       onSwitchTab(next)
     },
   })
+  // A gitlink picked as the first row has no open file to resume in the parent.
+  const implicitLink = tab === 'changes' && !dirtyFile && active !== null && active !== selected && moduleNav.paths.has(active)
+  const canResume = showDetail && openPath !== null && !implicitLink
+  const dockPage = dockVisiblePage(tab, dockPages[tab], canResume, splitHistory)
   const media = { fetchFileImage, fetchRevImage, fetchRevisionBlame }
 
   // The host checks expectedEffect against fresh status for every write.
@@ -1871,7 +1880,10 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
   // The session header clips and masks its actions. Keep the entire overlay on
   // the document body so fixed positioning and hit testing use the viewport.
   const fileHeader = docked && activeFile ? <DockFileNavigation t={t} file={activeFile}
-    version={referenceView(tab, shown, treeLoading && shown === null)} onList={() => showDockPage('files')} /> : undefined
+    version={referenceView(tab, shown, treeLoading && shown === null)} onList={() => {
+      if (tab === 'changes') moduleNav.cancelSelection()
+      showDockPage('files')
+    }} /> : undefined
   const paneOwnsToolbar = activeFile !== null && !activeFile.binary && (tab === 'changes' || segment.length > 0)
     && !(shown === null && tab !== 'changes') && !(tab === 'compare' && !comparable)
   const previewOnly = !!modules.current?.verification
@@ -2099,7 +2111,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
             <>
           <div ref={treeRef} className={css.treeCol} style={paneStyle(panes.tree)} data-gs-part="tree">
             {docked ? <DockListHeader t={t} history={tab === 'history' && !splitHistory} onBack={() => showDockPage('commits')}
-              canResume={showDetail && activeFile !== null} onResume={() => showDockPage('code')} /> : null}
+              canResume={canResume} onResume={() => showDockPage('code')} /> : null}
             <FileTree
               t={t}
               scopeKey={viewKey}
@@ -2107,7 +2119,7 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
               lead={tab === 'changes' ? t('workingTree') : undefined}
               files={tickedFiles}
               active={showDetail ? active : null}
-              onSelect={selectAndReveal}
+              onSelect={tab === 'changes' && fetchSubmoduleChanges ? moduleNav.selectChange : selectAndReveal}
               collapsed={collapsed}
               onCollapsedChange={onCollapsedChange}
               // Ticks exist only for the working tree. A commit's contents were
@@ -2189,11 +2201,8 @@ function Drawer({ docked, referencePreview, annotations, active: visible, bindNa
                   statsPath={detailPath}
                   fetchSides={fetchFileSides}
                   previewCache={modules.current ? modules.previews.sides : undefined} previewOnly={previewOnly}
-                  renderSubmodule={fetchSubmoduleChanges && ((sides, layer) => (
-                    <SubmoduleChanges t={t} palette={theme} wrap={wrap} range={workingGitlink(active, sides, layer)}
-                      root={stats.repoRoot ?? detailPath} gen={gen + liveGen} read={fetchSubmoduleChanges} renderActions={moduleNav.actions}
-                      media={media} emptyPath={active} initialFile={moduleNav.initialFile(active)} />
-                  ))}
+                  onSelectionRead={moduleNav.onSelectionRead}
+                  onOpenSubmodule={fetchSubmoduleChanges ? moduleNav.openChanges : undefined}
                   writeChecked={writeChecked}
                   scopeKey={viewKey}
                   gen={gen + liveGen}

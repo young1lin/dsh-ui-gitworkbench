@@ -32,18 +32,18 @@ type Props = ComponentProps<typeof SideBySideView>
 function fixture(verifyFile?: ConstructorParameters<typeof SidePreviewCache>[0]) {
   const previewCache = new SidePreviewCache(verifyFile)
   const fetchSides = vi.fn<Props['fetchSides']>(async () => file('remote_content'))
-  const writeChecked = vi.fn(), onBlockAction = vi.fn(), renderSubmodule = vi.fn(), onNeedFallback = vi.fn()
+  const writeChecked = vi.fn(), onBlockAction = vi.fn(), onSelectionRead = vi.fn(), onNeedFallback = vi.fn()
   const onSaved = vi.fn(), onDirtyChange = vi.fn()
   const props: Props = {
     t: key => key, path: 'file.go', palette: 'github-dark', preferInline: true, wrap: false, previewCache,
     statsPath: '/backend', scopeKey: 'worktree', gen: 0, fallbackSegment: '', fallbackLoading: false,
-    phantomListed: false, fetchSides, writeChecked, onBlockAction, renderSubmodule, onNeedFallback, onSaved, onDirtyChange,
+    phantomListed: false, fetchSides, writeChecked, onBlockAction, onSelectionRead, onNeedFallback, onSaved, onDirtyChange,
   }
   const render = async (overrides: Partial<Props> = {}, paints?: string[]) => act(async () => {
     const pane = createElement(SideBySideView, { ...props, ...overrides })
     root.render(paints ? createElement(Profiler, { id: 'diff', onRender: () => paints.push(visible()) }, pane) : pane)
   })
-  return { previewCache, fetchSides, writeChecked, onBlockAction, renderSubmodule, onNeedFallback, onSaved, onDirtyChange, render }
+  return { previewCache, fetchSides, writeChecked, onBlockAction, onSelectionRead, onNeedFallback, onSaved, onDirtyChange, render }
 }
 const visible = () => document.body.textContent
 const editor = () => document.querySelector('.cm-editor')
@@ -266,7 +266,7 @@ it('does not start nested readers while a gitlink is still being verified', asyn
   ui.previewCache.put('/backend', 'file.go', 'unstaged', { ...file('gitlink'), submodule: true })
   await ui.render({ previewOnly: true })
   expect(ui.fetchSides).not.toHaveBeenCalled()
-  expect(ui.renderSubmodule).not.toHaveBeenCalled()
+  expect(ui.onSelectionRead).not.toHaveBeenCalled()
 })
 
 it('does not refresh the new preview when a save from the previous module completes', async () => {
