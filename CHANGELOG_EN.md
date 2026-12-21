@@ -2,6 +2,31 @@
 
 User-facing changes, newest first. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows SemVer.
 
+## [0.1.31] - 2026-12-21
+
+### Added
+
+- **Changes inside submodules can be viewed and worked on directly in the workbench.** The dsh session stays rooted in the parent: click the name of a submodule in the Changes file tree to enter the Changes of that checkout — expand directories, filter files, read diffs and keep going into nested submodules; "Back to parent repository" returns to the parent and restores its list, and the working directory of the session does not change. In Files, click a submodule — or use "Choose submodule" — to open any initialized checkout (including ones with no `.gitmodules` change), browse its full file tree and history, and in Compare pick its own local branches, remote-tracking branches or detached `HEAD`. Before entering, the host verifies the gitlink in the index of the parent and the root of the checkout (`moduleEntry`): an uninitialized module is never read as if it were the parent repository, and the workbench reports that the submodule cannot be read. Ticks, staging, saving and commits always act on the repository on screen — ticking a submodule row in the parent stages only the gitlink; to stage files inside it, enter the checkout and tick them there. When only the commit the parent records has moved, the working tree of the checkout itself can be clean.
+- **Read the commit diff of a submodule in History and Compare.** Select the submodule to see its read-only file diff at the commit the parent records (`submoduleChanges` reads the file list, then the chosen files on demand) and click "Commit IDs" to see the reference. The Compare of a submodule can put "Working tree" on the right and the branch to compare against on the left: it shows the final diff of the staged, unstaged and untracked files against the base, and it is the default view for a checkout with only the current branch. To see the two layers separately, switch to Changes.
+- **Switch between sibling submodules in one click.** Click the name of another module at the top of a checkout, or pick it from "Switch to sibling submodule". The switch keeps the current tab, and one click on "Back to parent repository" returns to the parent; unsaved message drafts and the amend option are kept per worktree.
+- **Switching back to a visited submodule shows its last contents first.** The workbench keeps the most recent state, history first page and compare result for the last four parent-and-checkout pairs; switching back paints the branch and contents it read last, marked "Checking repository, showing last view" — preview, switch modules or go back to the parent meanwhile, and once Git confirms the repository the latest contents replace them. Read-only previews of the same checkout at the same tip are reused within bounds: the submodule detail cache and the file snapshot cache are each capped at 8 MiB and live 45 seconds, and a new branch or commit discards them. A preview file opens for editing only after its bytes on disk match the snapshot, block actions still wait for the fresh patch, and saving checks the file version again. A first open still waits for Git to finish reading (up to 7.5 s in Changes, measured on a local dsh Web).
+- **Find can match case and whole words.** With find open in Files, Changes, History or Compare (`Ctrl/Cmd+F`), `Alt+C` toggles "Match case" and `Alt+V` toggles "Match whole word"; pressing the same shortcut again turns the option off.
+- **The Files tree and its search render through the viewport window.** Directories no longer end with "and N more — use the search above" and search no longer stops at 300 results: both build DOM only for the rows on screen. Search over a large list runs in batches, and a new query cancels the old one.
+
+### Changed
+
+- **The staging queue calls Git with the final intent for each file.** Repeated ticks on one file send only the last one; tick a directory and then untick one of its files, and only the other files are staged — the directory is no longer staged whole with one file unstaged afterwards.
+
+### Fixed
+
+- **Syntax colours no longer leak across edits.** The chunked highlighting cache decided reuse by comparing the first and last lines of a chunk, so a string edited in the middle of a file kept its old colours (a Swagger annotation parameter changed from a constant to a quoted text), and an edit above the viewport that opened a comment or a multiline string left the chunks below coloured from the previous state. A document version is now the identity of its immutable line array; after a version change a chunk is reused only when the first chunk is line-for-line identical.
+- **The roll-back dialog no longer waits for Git to finish the plan.** A modified file asks straight away whether to restore it to the committed version; deletions, recovery, undoing a rename and folder roll-back still preview first, but the dialog opens at once and shows "Checking changes in {path}…". The host re-reads the full status before acting to recognise renames, and refuses to write when the outcome differs from the confirmed one; cancelling, switching worktrees or leaving Changes aborts the check, and a late response can no longer open the dialog or trigger a restore.
+- **In History, a late page from the previous repository, branch or filter no longer clears the loading state of the new request.** Paging requests are retired on navigation, close and unmount.
+
+### Upgrade
+
+- Host and client must upgrade together (three new host RPCs: `moduleEntry`, `moduleFileMatches`, `submoduleChanges`). For local verification run `npm pack`, install with `dsh plugin --profile web add <local-package.tgz>`, then restart dsh web and hard-refresh the browser.
+
 ## [0.1.30] - 2026-12-11
 
 ### Fixed
